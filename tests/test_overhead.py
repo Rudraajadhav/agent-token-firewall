@@ -1,0 +1,92 @@
+"""Overhead terms in the cost model: the Ceiling must stay a true upper bound."""
+import random
+
+import pytest
+
+from atf import Caps, Overhead, Plan, PlanStep, Registry, TokenFirewall
+from atf.estimator import StepParams, estimate_ceiling, simulate
+from atf.simulate import ToolBehaviour, run
+from atf.tiers import build_tiers
+
+CAPS = Caps(max_output_tokens=200, max_calls_per_step=3, tool_output_limit=400,
+            final_max_output_tokens=300, plan_max_output_tokens=500)
+
+
+def plan(*tools, optional=()):
+    return Plan(steps=[PlanStep(step_id=i + 1, tool=t, input_description="x",
+                                required=(i + 1) not in optional) for i, t in enumerate(tools)])
+
+
+def test_simulate_with_overhead_matches_hand_calculation():
+    # S=10, Q=5, h_step=4, h_call=3, h_final=2. Step: 2 calls, t=20, o=7. Final o=3.
+    # C=4 ; call 1: (15+4)+7=26, C=4+30=34 ; call 2: (15+34)+7=56, C=64
+    # C=66 ; final: (15+66)+3=84
+    est = simulate([StepParams("a", 2, 20, 7)], S=10, Q=5, C=0, final_output=3,
+                   overhead=Overhead(step=4, call=3, final=2))
+    assert est.per_step == [82]
+    assert est.final_call == 84
+    assert est.total == 166
+
+
+def test_zero_overhead_is_the_phase1_model():
+    p = [StepParams("a", 2, 20, 7)]
+    assert simulate(p, 10, 5, 0, 3).total == simulate(p, 10, 5, 0, 3, Overhead()).total == 143
+
+
+def test_overhead_rejects_negative_values():
+    with pytest.raises(ValueError):
+        Overhead(call=-1)
+
+
+def test_tiers_stay_monotone_with_overhead():
+    oh = Overhead(step=40, call=25, final=30)
+    tiers = build_tiers(plan("a", "b", "c", optional=(2,)).steps, CAPS, 100, 50, 0, oh)
+    ceilings = [t.ceiling_remaining for t in tiers]
+    assert ceilings == sorted(ceilings, reverse=True)
+    assert tiers[3].ceiling_remaining == 100 + 50 + 30 + CAPS.tightened(0.5).final_max_output_tokens
+
+
+def test_overhead_raises_ceiling_and_expected(tmp_path):
+    reg = Registry(tmp_path / "r.db")
+    base = TokenFirewall(reg, CAPS, 10**6, "t", 100, 20).on_plan(plan("a", "a"))
+    more = TokenFirewall(reg, CAPS, 10**6, "t", 100, 20,
+                         overhead=Overhead(step=10, call=5, final=7)).on_plan(plan("a", "a"))
+    assert more.ceiling_total > base.ceiling_total
+    assert more.expected_total > base.expected_total
+    reg.close()
+
+
+def test_decision_rule_counts_next_step_overhead(tmp_path):
+    reg = Registry(tmp_path / "r.db")
+    # Without overhead the first call (120 + 200) fits 320; with h_step=1 it does not.
+    ok = TokenFirewall(reg, CAPS, 320, "t", 100, 20).on_plan(plan("a"))
+    stop = TokenFirewall(reg, CAPS, 320, "t", 100, 20, overhead=Overhead(step=1)).on_plan(plan("a"))
+    assert "Hard cap" not in ok.reason
+    assert stop.decision.value == "stop"
+    reg.close()
+
+
+@pytest.mark.parametrize("seed_", range(200))
+def test_ceiling_is_never_below_actual_usage(tmp_path, seed_):
+    """At Tier 0 with no re-plan, the Ceiling from on_plan bounds the actual spend."""
+    rng = random.Random(seed_)
+    reg = Registry(tmp_path / f"{seed_}.db")
+    oh = Overhead(step=rng.randint(0, 80), call=rng.randint(0, 40), final=rng.randint(0, 60))
+    fw = TokenFirewall(reg, CAPS, 10**7, "t", system_tokens=rng.randint(50, 500),
+                       task_tokens=rng.randint(5, 100), overhead=oh)
+    planning = rng.randint(0, 2000)
+    if planning:
+        fw.check_call(planning // 2, plan=True)
+        fw.record_call(planning // 2, planning - planning // 2)
+    wild = {"a": ToolBehaviour(calls=(1, 9), tool_output=(0, 5000), llm_output=(0, 5000)),
+            "b": ToolBehaviour(calls=(1, 2), tool_output=(0, 50), llm_output=(0, 50))}
+    p = plan(*[rng.choice("ab") for _ in range(rng.randint(0, 6))])
+    first = []
+    keep_going = lambda r: next(o for o in r.options if o.kind == "continue")
+    original_on_plan = fw.on_plan
+    fw.on_plan = lambda pl: first.append(original_on_plan(pl)) or first[0]
+    outcome = run(fw, p, wild, rng, on_pause=keep_going, final_output=(0, 5000))
+    assert outcome == "completed"
+    assert fw.tier == 0 and not fw.replanned
+    assert first[0].ceiling_total >= fw.spent
+    reg.close()

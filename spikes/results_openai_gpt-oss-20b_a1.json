@@ -1,0 +1,101 @@
+{
+ "model": "openai/gpt-oss-20b",
+ "a1a": [
+  {
+   "cap": 16,
+   "output_tokens": 16,
+   "reasoning": 14,
+   "visible_chars": 0,
+   "finish": "length",
+   "within_cap": true
+  },
+  {
+   "cap": 64,
+   "output_tokens": 64,
+   "reasoning": 62,
+   "visible_chars": 0,
+   "finish": "length",
+   "within_cap": true
+  },
+  {
+   "cap": 256,
+   "output_tokens": 256,
+   "reasoning": 132,
+   "visible_chars": 656,
+   "finish": "length",
+   "within_cap": true
+  }
+ ],
+ "a1_normal": {
+  "label": "normal budget",
+  "budget": 20000,
+  "outcome": "step finished",
+  "spent": 1691,
+  "log": [
+   {
+    "est_input": 98,
+    "real_input": 165,
+    "output": 76,
+    "cap": 200,
+    "tool_calls": 1,
+    "finish": "tool_calls",
+    "raw_tool": 4011,
+    "kept_tool": 300
+   },
+   {
+    "est_input": 418,
+    "real_input": 499,
+    "output": 47,
+    "cap": 200,
+    "tool_calls": 1,
+    "finish": "tool_calls",
+    "raw_tool": 4011,
+    "kept_tool": 300
+   },
+   {
+    "est_input": 732,
+    "real_input": 828,
+    "output": 76,
+    "cap": 200,
+    "tool_calls": 1,
+    "finish": "tool_calls"
+   }
+  ]
+ },
+ "a1_tight": {
+  "label": "tight budget",
+  "budget": 2200,
+  "outcome": "step finished",
+  "spent": 1691,
+  "log": [
+   {
+    "est_input": 98,
+    "real_input": 165,
+    "output": 76,
+    "cap": 200,
+    "tool_calls": 1,
+    "finish": "tool_calls",
+    "raw_tool": 4011,
+    "kept_tool": 300
+   },
+   {
+    "est_input": 418,
+    "real_input": 499,
+    "output": 47,
+    "cap": 200,
+    "tool_calls": 1,
+    "finish": "tool_calls",
+    "raw_tool": 4011,
+    "kept_tool": 300
+   },
+   {
+    "est_input": 732,
+    "real_input": 828,
+    "output": 76,
+    "cap": 200,
+    "tool_calls": 1,
+    "finish": "tool_calls"
+   }
+  ]
+ }
+}

@@ -1,0 +1,611 @@
+"""LangGraph plan-and-execute adapter for the Token Firewall (Phase 2).
+
+Graph:  plan -> gate -> execute -> gate -> ... -> final
+                 \\-> stop       \\-> replan -> gate
+
+- plan / replan: planner LLM with `with_structured_output(make_plan_schema(...))`,
+  checked with `fw.check_call(plan=True)` and recorded with `fw.record_call`.
+  A re-plan is handed to `fw.on_replan`.
+- gate: obeys the firewall's Report (CONTINUE / PAUSE via `on_pause` / STOP).
+- execute: one plan step. Every LLM call is preceded by `fw.check_call` and
+  followed by `fw.record_call` with the provider's usage. Enforces max_tokens,
+  max calls per step and tool-output truncation from `fw.caps` (read fresh on
+  every call, because tiers change them).
+- final: the capped final-answer call (no tools bound).
+
+Token accounting (design doc assumption 5: provider usage is the truth):
+- The input size passed to check_call is the last provider-reported
+  prompt_tokens for that conversation, plus tiktoken counts of the messages
+  added since, plus a safety margin. A first call uses S + Q.
+- S is measured once per (model, prompt, tools) with a real call and cached.
+- The cost-model overheads (h_step, h_call, h_final) are measured once per
+  model from real calls and cached. They are bounded by construction: step
+  descriptions are cut to DESC_LIMIT tokens, prompts are fixed, and only the
+  first tool call of a reply is kept. So the Ceiling is a true upper bound.
+- Client retries are off. A 429 spends nothing and is retried here. Any other
+  failed call is charged at its worst case (input + max_tokens), because the
+  provider may have spent tokens without reporting usage.
+
+Costs are tokens only. There is no LLM inside the firewall: only the agent
+being guarded calls the model.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, TypedDict
+
+import tiktoken
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.tools import BaseTool, tool
+from langchain_core.utils.function_calling import convert_to_openai_tool
+from langgraph.graph import END, START, StateGraph
+
+from .config import Caps
+from .estimator import Overhead
+from .firewall import Decision, HardCapReached, Option, Report, StepObservation, TokenFirewall
+from .plan import Plan, PlanStep, make_plan_schema, to_plan
+from .registry import Registry
+
+log = logging.getLogger(__name__)
+
+# Pinned model. Groq has no dated snapshots for this id, so every call also
+# logs `system_fingerprint`; a change there means the served model changed.
+MODEL = "openai/gpt-oss-20b"
+REASONING_EFFORT = "low"   # gpt-oss counts reasoning inside max_tokens
+
+# Safety margin on top of (last prompt_tokens + tiktoken of new messages).
+# Spike data (gpt-oss-20b): the per-message chat-template overhead was ~7
+# tokens and the fixed overhead ~55-65 tokens, which the last prompt_tokens
+# already contains. Margins are about 2x the observed overhead.
+MARGIN_BASE = 32
+MARGIN_PER_MESSAGE = 16
+
+ENC = tiktoken.get_encoding("o200k_harmony")   # gpt-oss tokenizer
+
+PLANNER_SYSTEM = (
+    "You are the planner of a tool-using agent. Break the user's task into the "
+    "fewest steps needed. Each step uses exactly one tool from: {tools}. Do not add a "
+    "final-answer step; it is added automatically. If the task can be answered "
+    "directly without any tool, return an empty steps list. Mark a step "
+    "required=false if the task can still be answered without it. Always answer by "
+    "calling the AgentPlan function, even when the steps list is empty. Never answer "
+    "the task yourself."
+)
+EXECUTOR_SYSTEM = (
+    "You execute one step of a plan at a time. Use only the tool named in the "
+    "current step. Keep replies short. When the step is done, reply with a brief "
+    "summary of what you found. If the rest of the plan can no longer work, reply "
+    "with the single word REPLAN."
+)
+STEP_PROMPT = "Step {step_id}: use the {tool} tool to {desc}"
+FINAL_PROMPT = ("All steps are done. Answer the original task now from the results "
+                "above. Do not call any tools.")
+REPLAN_PROMPT = ("Progress so far (completed steps and their results):\n{progress}\n\n"
+                 "Plan the REMAINING steps only. Return an empty list if the task can "
+                 "now be answered.")
+REPLAN_MARKER = "REPLAN"
+# Probe user messages for measuring S. The planner's tool call is forced, so
+# its probe must be a task it will actually plan (a bare "ping" gets a 400).
+EXECUTOR_PROBE = "ping"
+PLANNER_PROBE = "Write a haiku about autumn."
+PLANNER_PROBE_MAX_TOKENS = 256
+RATE_LIMIT_WAITS = (5, 15, 30, 60)
+
+# Overhead measurement (see measure_overheads).
+DESC_LIMIT = 64          # step input_description is cut to this many tokens
+OVERHEAD_SYSTEM = ("You are a test harness. Follow the user's instructions exactly and "
+                   "keep replies to one word.")
+OVERHEAD_TASK = ("Call the echo tool with text alpha. After its result, call it with text "
+                 "beta. After that result, reply with the word done.")
+OVERHEAD_PROBE_CALLS = 4
+CALL_OVERHEAD_SAFETY = 4   # added to the largest observed per-call overhead
+# The probe tool has one argument. Re-serialized arguments (json.dumps adds a
+# space after ':' and ',') can cost about 2 more tokens per extra argument.
+PER_EXTRA_ARG = 2
+MSG_OVERHEAD_SAFETY = 2    # added to the observed per-message overhead
+
+
+# ---- token counting ---------------------------------------------------------
+def count_text(text: str) -> int:
+    return len(ENC.encode(text, disallowed_special=()))
+
+
+def count_message(m: BaseMessage) -> int:
+    content = m.content if isinstance(m.content, str) else json.dumps(m.content)
+    n = count_text(content)
+    for tc in getattr(m, "tool_calls", None) or []:
+        n += count_text(tc["name"]) + count_text(json.dumps(tc["args"]))
+    return n
+
+
+def margin(new_messages: int) -> int:
+    return MARGIN_BASE + MARGIN_PER_MESSAGE * new_messages
+
+
+class InputCounter:
+    """Pre-call input size for one conversation.
+
+    `reported` is the provider's prompt_tokens for the first `seen` messages
+    (or S + Q before the first call). New messages are counted with tiktoken.
+    """
+
+    def __init__(self, reported: int, seen: int):
+        self.reported, self.seen = reported, seen
+
+    def estimate(self, msgs: list[BaseMessage]) -> int:
+        new = msgs[self.seen:]
+        return self.reported + sum(count_message(m) for m in new) + margin(len(new))
+
+    def update(self, prompt_tokens: int, sent: int) -> None:
+        self.reported, self.seen = prompt_tokens, sent
+
+
+# ---- provider calls -----------------------------------------------------------
+def groq_llm(max_tokens: int) -> BaseChatModel:
+    from langchain_groq import ChatGroq
+    # max_retries=0: hidden retries would spend tokens the firewall never sees.
+    return ChatGroq(model=MODEL, temperature=0, max_retries=0,
+                    reasoning_effort=REASONING_EFFORT, max_tokens=max_tokens)
+
+
+def _is_rate_limit(e: Exception) -> bool:
+    return getattr(e, "status_code", None) == 429 or type(e).__name__ == "RateLimitError"
+
+
+def with_rate_limit_retry(fn: Callable[[], Any], sleep: Callable[[float], None] = time.sleep):
+    """Retry only on 429 (the request was refused, no tokens were spent)."""
+    for wait in RATE_LIMIT_WAITS:
+        try:
+            return fn()
+        except Exception as e:
+            if not _is_rate_limit(e):
+                raise
+            log.info("rate limited, waiting %ss", wait)
+            sleep(wait)
+    return fn()
+
+
+def _usage(msg: AIMessage) -> tuple[int, int]:
+    u = msg.usage_metadata
+    if not u:
+        raise RuntimeError("provider returned no usage; cannot account for this call")
+    return u["input_tokens"], u["output_tokens"]
+
+
+def _reasoning(msg: AIMessage) -> int:
+    return ((msg.usage_metadata or {}).get("output_token_details") or {}).get("reasoning", 0) or 0
+
+
+# ---- S measurement --------------------------------------------------------------
+def measure_system_tokens(invoke_probe: Callable[[list[BaseMessage]], AIMessage],
+                          system_prompt: str, probe_text: str, key_parts: list[str],
+                          cache_path: str | Path | None,
+                          sleep: Callable[[float], None] = time.sleep) -> int:
+    """S = prompt_tokens of [system, probe_text] minus tiktoken(probe_text).
+
+    Measured with a real call once per (model, prompt, tool schemas) and
+    cached. It includes the chat-template and tool-schema overhead that a
+    tiktoken count of the prompt alone misses. The probe is setup cost and
+    is not charged to any run.
+    """
+    key = hashlib.sha256("\x00".join([MODEL, system_prompt, *key_parts]).encode()).hexdigest()[:16]
+    cache: dict[str, int] = {}
+    if cache_path and Path(cache_path).exists():
+        cache = json.loads(Path(cache_path).read_text())
+    if key in cache:
+        return cache[key]
+    msg = with_rate_limit_retry(
+        lambda: invoke_probe([SystemMessage(system_prompt), HumanMessage(probe_text)]), sleep)
+    s = _usage(msg)[0] - count_text(probe_text)
+    if cache_path:
+        cache[key] = s
+        Path(cache_path).write_text(json.dumps(cache, indent=1))
+    return s
+
+
+@tool
+def echo(text: str) -> str:
+    """Return the text unchanged."""
+    return text
+
+
+def measure_overheads(llm_factory: Callable[[int], BaseChatModel], cache_path: str | Path | None,
+                      sleep: Callable[[float], None] = time.sleep) -> dict[str, int]:
+    """Measure, with real calls, what the context gains beyond the cost model's t and o.
+
+    msg:  template tokens around one user message
+          = prompt([sys, u, u]) - prompt([sys, u]) - tiktoken(u)
+    call: template tokens around one reply plus its tool result, relative to
+          the reply's visible output (output_tokens - reasoning_tokens), which
+          is <= o. Largest observed value over a short tool-calling
+          conversation, plus a safety margin.
+
+    Measured once per model and cached; not charged to any run.
+    """
+    key = f"overhead|{MODEL}|v1"
+    cache: dict[str, Any] = {}
+    if cache_path and Path(cache_path).exists():
+        cache = json.loads(Path(cache_path).read_text())
+    if key in cache:
+        return cache[key]
+    call = lambda model, msgs: with_rate_limit_retry(lambda: model.invoke(msgs), sleep)
+
+    plain = llm_factory(1)
+    one = [SystemMessage(OVERHEAD_SYSTEM), HumanMessage(EXECUTOR_PROBE)]
+    p1 = _usage(call(plain, one))[0]
+    p2 = _usage(call(plain, one + [HumanMessage(EXECUTOR_PROBE)]))[0]
+    h_msg = p2 - p1 - count_text(EXECUTOR_PROBE)
+
+    model = llm_factory(256).bind_tools([echo], parallel_tool_calls=False)
+    msgs: list[BaseMessage] = [SystemMessage(OVERHEAD_SYSTEM), HumanMessage(OVERHEAD_TASK)]
+    samples, prev = [], None   # prev = (prompt_tokens, visible_output, added_tokens)
+    for _ in range(OVERHEAD_PROBE_CALLS):
+        r = call(model, msgs)
+        prompt_tokens, out = _usage(r)
+        if prev is not None:
+            samples.append(prompt_tokens - prev[0] - prev[1] - prev[2])
+        calls = r.tool_calls[:1]
+        msgs.append(AIMessage(r.content, tool_calls=calls))
+        if calls:
+            result = str(echo.invoke(calls[0]["args"]))
+            msgs.append(ToolMessage(result, tool_call_id=calls[0]["id"]))
+            added = count_text(result)
+        else:
+            msgs.append(HumanMessage("ok"))
+            added = count_text("ok") + h_msg   # the user message is not part of h_call
+        prev = (prompt_tokens, out - _reasoning(r), added)
+    if len(samples) < 2:
+        raise RuntimeError("overhead probe produced too few samples")
+    result = {"msg": h_msg + MSG_OVERHEAD_SAFETY,
+              "call": max(0, max(samples)) + CALL_OVERHEAD_SAFETY,
+              "samples": samples}
+    if cache_path:
+        cache = json.loads(Path(cache_path).read_text()) if Path(cache_path).exists() else {}
+        cache[key] = result
+        Path(cache_path).write_text(json.dumps(cache, indent=1))
+    return result
+
+
+def cut(text: str, limit: int) -> str:
+    return ENC.decode(ENC.encode(text, disallowed_special=())[:limit])
+
+
+# ---- results -----------------------------------------------------------------
+@dataclass
+class CallRecord:
+    kind: str                 # "plan" | "step" | "final"
+    step_id: int | None
+    est_input: int
+    max_output: int
+    real_input: int | None    # None for a rejected call (charged at worst case)
+    output: int | None
+    fingerprint: str | None = None
+    error: str | None = None
+    reasoning: int = 0        # reasoning tokens inside `output` (not resent)
+    tool_tokens: int = 0      # kept tool-result tokens appended after this call
+
+
+@dataclass
+class RunResult:
+    outcome: str              # completed | stopped | stopped_hard_cap | planning_failed
+    answer: str | None
+    spent: int
+    budget: int
+    plan: Plan | None
+    first_report: Report | None
+    calls: list[CallRecord]
+    reports: list[Report] = field(default_factory=list)
+    firewall: TokenFirewall | None = None
+
+    @property
+    def margin_violations(self) -> list[CallRecord]:
+        return [c for c in self.calls if c.real_input is not None and c.real_input > c.est_input]
+
+
+PauseHandler = Callable[[Report], "Option | tuple[Option, int]"]
+
+
+def stop_on_pause(report: Report) -> Option:
+    return next(o for o in report.options if o.kind == "stop")
+
+
+class _State(TypedDict, total=False):
+    outcome: str
+
+
+# ---- the adapter -----------------------------------------------------------------
+class FirewalledAgent:
+    """Plan-and-execute LangGraph agent guarded by a TokenFirewall.
+
+    `llm_factory(max_tokens)` must return a chat model whose every call is
+    capped at `max_tokens` and reports usage. The default is Groq gpt-oss-20b.
+    """
+
+    def __init__(self, registry: Registry, tools: list[BaseTool], caps: Caps = Caps(),
+                 llm_factory: Callable[[int], BaseChatModel] = groq_llm,
+                 on_pause: PauseHandler = stop_on_pause,
+                 s_cache_path: str | Path | None = "atf_s_cache.json",
+                 max_replans: int = 2, max_plan_attempts: int = 2, coverage: float = 0.9,
+                 sleep: Callable[[float], None] = time.sleep):
+        if not tools:
+            raise ValueError("at least one tool is required")
+        self.reg, self.caps, self.llm_factory = registry, caps, llm_factory
+        self.tools = {t.name: t for t in tools}
+        self.on_pause, self.s_cache_path = on_pause, s_cache_path
+        self.max_replans, self.max_plan_attempts = max_replans, max_plan_attempts
+        self.coverage, self.sleep = coverage, sleep
+        self.plan_schema = make_plan_schema(list(self.tools))
+        self.planner_system = PLANNER_SYSTEM.format(tools=", ".join(self.tools))
+        tool_schemas = [json.dumps(convert_to_openai_tool(t), sort_keys=True) for t in tools]
+        plan_schema = json.dumps(self.plan_schema.model_json_schema(), sort_keys=True)
+        self.S_exec = measure_system_tokens(
+            lambda m: self._executor_llm(1).invoke(m), EXECUTOR_SYSTEM, EXECUTOR_PROBE,
+            tool_schemas, s_cache_path, sleep)
+        self.S_plan = measure_system_tokens(
+            lambda m: self._planner(PLANNER_PROBE_MAX_TOKENS).invoke(m)["raw"],
+            self.planner_system, PLANNER_PROBE, [plan_schema], s_cache_path, sleep)
+        measured = measure_overheads(llm_factory, s_cache_path, sleep)
+        longest_tool = max(self.tools, key=count_text)
+        step_template = count_text(STEP_PROMPT.format(step_id=9999, tool=longest_tool, desc=""))
+        # +2: tiktoken counts of concatenated strings can differ by a token at the joins.
+        max_args = max(len(t.args) for t in tools)
+        self.overhead = Overhead(step=measured["msg"] + step_template + DESC_LIMIT + 2,
+                                 call=measured["call"] + PER_EXTRA_ARG * max(0, max_args - 1),
+                                 final=measured["msg"] + count_text(FINAL_PROMPT) + 1)
+
+    # model builders (max_tokens is set per call from the current caps)
+    def _executor_llm(self, max_tokens: int):
+        return self.llm_factory(max_tokens).bind_tools(list(self.tools.values()),
+                                                      parallel_tool_calls=False)
+
+    def _planner(self, max_tokens: int):
+        return self.llm_factory(max_tokens).with_structured_output(
+            self.plan_schema, method="function_calling", include_raw=True)
+
+    def run(self, task: str, budget: int, task_type: str) -> RunResult:
+        return _Run(self, task, budget, task_type).execute()
+
+
+class _Run:
+    """State of one run. The LangGraph nodes are closures over it."""
+
+    def __init__(self, agent: FirewalledAgent, task: str, budget: int, task_type: str):
+        self.a, self.task = agent, task
+        self.Q = count_text(task)
+        self.fw = TokenFirewall(agent.reg, agent.caps, budget, task_type,
+                                system_tokens=agent.S_exec, task_tokens=self.Q,
+                                coverage=agent.coverage, overhead=agent.overhead)
+        self.msgs: list[BaseMessage] = [SystemMessage(EXECUTOR_SYSTEM), HumanMessage(task)]
+        self.counter = InputCounter(agent.S_exec + self.Q, seen=2)
+        self.calls: list[CallRecord] = []
+        self.reports: list[Report] = []
+        self.report: Report | None = None
+        self.first_report: Report | None = None
+        self.plan: Plan | None = None
+        self.replans = 0
+        self.replan_requested = False
+        self.answer: str | None = None
+        self.step_results: list[str] = []
+
+    # ---- one guarded LLM call ------------------------------------------------
+    def _call(self, kind: str, step_id: int | None, est: int, max_out: int,
+              invoke: Callable[[], Any], get_msg: Callable[[Any], AIMessage],
+              final: bool = False) -> Any | None:
+        """check_call -> invoke -> record_call. Returns None if the call was
+        rejected by the provider (charged at worst case). Raises HardCapReached."""
+        self.fw.check_call(est, final=final, plan=(kind == "plan"))
+        try:
+            result = with_rate_limit_retry(invoke, self.a.sleep)
+        except HardCapReached:
+            raise
+        except Exception as e:
+            # The provider may have generated tokens without reporting usage.
+            self.fw.record_call(est, max_out)
+            self.calls.append(CallRecord(kind, step_id, est, max_out, None, None,
+                                         error=f"{type(e).__name__}: {str(e)[:200]}"))
+            log.warning("call rejected, charged worst case %d: %s", est + max_out, e)
+            return None
+        msg = get_msg(result)
+        real_in, out = _usage(msg)
+        self.fw.record_call(real_in, out)
+        self.calls.append(CallRecord(kind, step_id, est, max_out, real_in, out,
+                                     msg.response_metadata.get("system_fingerprint"),
+                                     reasoning=_reasoning(msg)))
+        if real_in > est:
+            log.warning("input estimate %d below real %d: margin too small", est, real_in)
+        return result
+
+    # ---- planning ----------------------------------------------------------
+    def _plan_call(self, extra: list[BaseMessage]) -> Plan | None:
+        msgs = [SystemMessage(self.a.planner_system), HumanMessage(self.task), *extra]
+        est = InputCounter(self.a.S_plan + self.Q, seen=2).estimate(msgs)
+        for _ in range(self.a.max_plan_attempts):
+            max_out = self.fw.caps.plan_max_output_tokens
+            planner = self.a._planner(max_out)
+            r = self._call("plan", None, est, max_out, lambda: planner.invoke(msgs),
+                           lambda res: res["raw"])
+            if r is not None and r["parsed"] is not None and not r["parsing_error"]:
+                return to_plan(r["parsed"])
+        return None
+
+    def node_plan(self, state: _State) -> _State:
+        try:
+            plan = self._plan_call([])
+        except HardCapReached:
+            return {"outcome": "stopped_hard_cap"}
+        if plan is None:
+            return {"outcome": "planning_failed"}
+        self.plan = plan
+        self.report = self.first_report = self.fw.on_plan(plan)
+        self.reports.append(self.report)
+        return {}
+
+    def node_replan(self, state: _State) -> _State:
+        self.replans += 1
+        self.replan_requested = False
+        progress = "\n".join(self.step_results) or "(nothing yet)"
+        try:
+            plan = self._plan_call([HumanMessage(REPLAN_PROMPT.format(progress=progress))])
+        except HardCapReached:
+            return {"outcome": "stopped_hard_cap"}
+        if plan is None:   # keep the current plan
+            return {}
+        # The planner numbers from 1; move new steps after the completed ones so
+        # on_replan does not mistake them for done steps.
+        offset = max(self.fw.done, default=0)
+        plan = Plan(steps=[s.model_copy(update={"step_id": i + 1 + offset})
+                           for i, s in enumerate(plan.steps)])
+        self.plan = plan
+        self.report = self.fw.on_replan(plan)
+        self.reports.append(self.report)
+        return {}
+
+    # ---- decision gate -----------------------------------------------------
+    def node_gate(self, state: _State) -> _State:
+        while self.report.decision is Decision.PAUSE:
+            choice = self.a.on_pause(self.report)
+            option, new_budget = choice if isinstance(choice, tuple) else (choice, None)
+            self.report = self.fw.choose(option, new_budget)
+            self.reports.append(self.report)
+        if self.report.decision is Decision.STOP:
+            hard = "Hard cap" in self.report.reason
+            return {"outcome": "stopped_hard_cap" if hard else "stopped"}
+        return {}
+
+    def route_gate(self, state: _State) -> str:
+        if state.get("outcome"):
+            return "stop"
+        return "execute" if self.fw._pending() else "final"
+
+    # ---- one plan step -----------------------------------------------------
+    def _run_tools(self, tool_calls: list[dict], step: PlanStep) -> int:
+        """Execute the tool calls of one LLM reply. The combined output is
+        truncated to tool_output_limit tokens. Returns the raw token count."""
+        room, raw_total = self.fw.caps.tool_output_limit, 0
+        for tc in tool_calls:
+            if tc["name"] != step.tool:
+                raw = f"Tool {tc['name']} is not available in this step; use {step.tool}."
+            else:
+                try:
+                    raw = str(self.a.tools[step.tool].invoke(tc["args"]))
+                except Exception as e:
+                    raw = f"Tool error: {type(e).__name__}: {e}"
+            ids = ENC.encode(raw, disallowed_special=())
+            raw_total += len(ids)
+            kept = ENC.decode(ids[:room])
+            room -= count_text(kept)
+            self.calls[-1].tool_tokens += count_text(kept)
+            self.msgs.append(ToolMessage(kept, tool_call_id=tc["id"]))
+        return raw_total
+
+    def node_execute(self, state: _State) -> _State:
+        step = self.fw._pending()[0]
+        # The description is cut so the step message stays within h_step.
+        self.msgs.append(HumanMessage(STEP_PROMPT.format(
+            step_id=step.step_id, tool=step.tool, desc=cut(step.input_description, DESC_LIMIT))))
+        total, outs, raw_tool, last_text = 0, [], 0, ""
+        try:
+            for _ in range(self.fw.caps.max_calls_per_step):
+                max_out = self.fw.caps.max_output_tokens
+                est = self.counter.estimate(self.msgs)
+                model, sent = self.a._executor_llm(max_out), list(self.msgs)
+                msg = self._call("step", step.step_id, est, max_out,
+                                 lambda: model.invoke(sent), lambda m: m)
+                if msg is None:            # rejected: charged, uses one call slot
+                    total += est + max_out
+                    outs.append(max_out)
+                    continue
+                real_in, out = _usage(msg)
+                total += real_in + out
+                outs.append(out)
+                self.counter.update(real_in, len(sent))
+                # Keep one tool call per reply, so one tool result per call
+                # (h_call covers exactly one reply + one tool result).
+                calls = msg.tool_calls[:1]
+                self.msgs.append(AIMessage(msg.content, tool_calls=calls))
+                if not calls:
+                    last_text = msg.content
+                    break
+                # Run the tool even after the last allowed call: the cost
+                # model adds t_j after every call, and it leaves no dangling
+                # tool call in the context.
+                raw_tool = max(raw_tool, self._run_tools(calls, step))
+        except HardCapReached:
+            return {"outcome": "stopped_hard_cap"}
+
+        context = (self.counter.reported - self.fw.S - self.fw.Q
+                   + sum(count_message(m) for m in self.msgs[self.counter.seen:]))
+        self.step_results.append(f"Step {step.step_id} ({step.tool}): "
+                                 f"{last_text or '(no summary; call limit reached)'}")
+        self.replan_requested = last_text.strip().upper().startswith(REPLAN_MARKER)
+        self.report = self.fw.after_step(StepObservation(
+            step_id=step.step_id, total_tokens=total, llm_output_tokens=outs,
+            raw_tool_output_tokens=raw_tool, context_tokens=max(0, context)))
+        self.reports.append(self.report)
+        return {}
+
+    def route_execute(self, state: _State) -> str:
+        if state.get("outcome"):
+            return "stop"
+        if self.replan_requested and self.replans < self.a.max_replans:
+            return "replan"
+        return "gate"
+
+    # ---- final answer ------------------------------------------------------
+    def node_final(self, state: _State) -> _State:
+        self.msgs.append(HumanMessage(FINAL_PROMPT))
+        try:
+            for _ in range(2):  # one retry if the provider rejects the call
+                max_out = self.fw.caps.final_max_output_tokens
+                # No tools bound, so the real input is smaller than this estimate.
+                est = self.counter.estimate(self.msgs)
+                model, sent = self.a.llm_factory(max_out), list(self.msgs)
+                msg = self._call("final", None, est, max_out, lambda: model.invoke(sent),
+                                 lambda m: m, final=True)
+                if msg is not None:
+                    self.answer = msg.content
+                    self.fw.record_final(_usage(msg)[1])
+                    return {"outcome": "completed"}
+        except HardCapReached:
+            return {"outcome": "stopped_hard_cap"}
+        return {"outcome": "stopped"}
+
+    def node_stop(self, state: _State) -> _State:
+        return {}
+
+    # ---- graph -------------------------------------------------------------
+    def build(self):
+        g = StateGraph(_State)
+        g.add_node("plan", self.node_plan)
+        g.add_node("gate", self.node_gate)
+        g.add_node("execute", self.node_execute)
+        g.add_node("replan", self.node_replan)
+        g.add_node("final", self.node_final)
+        g.add_node("stop", self.node_stop)
+        g.add_edge(START, "plan")
+        g.add_conditional_edges("plan", lambda s: "stop" if s.get("outcome") else "gate",
+                                ["gate", "stop"])
+        g.add_conditional_edges("gate", self.route_gate, ["execute", "final", "stop"])
+        g.add_conditional_edges("execute", self.route_execute, ["gate", "replan", "stop"])
+        g.add_conditional_edges("replan", lambda s: "stop" if s.get("outcome") else "gate",
+                                ["gate", "stop"])
+        g.add_edge("final", END)
+        g.add_edge("stop", END)
+        return g.compile()
+
+    def execute(self) -> RunResult:
+        # recursion_limit bounds graph super-steps, not tokens; the caps and
+        # hard cap bound tokens. Each step costs at most two super-steps.
+        final = self.build().invoke({}, {"recursion_limit": 1000})
+        outcome = final.get("outcome", "stopped")
+        if self.first_report is not None:      # on_plan ran, so the run is logged
+            self.fw.finish(outcome)
+        return RunResult(outcome, self.answer, self.fw.spent, self.fw.budget, self.plan,
+                         self.first_report, self.calls, self.reports, self.fw)

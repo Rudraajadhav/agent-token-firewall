@@ -1,0 +1,359 @@
+{
+ "model": "openai/gpt-oss-20b",
+ "a2": [
+  {
+   "method": "function_calling",
+   "task": 0,
+   "in_tok": 381,
+   "out_tok": 150,
+   "ok": true,
+   "steps": [
+    [
+     1,
+     "web_search",
+     true
+    ],
+    [
+     2,
+     "web_search",
+     true
+    ],
+    [
+     3,
+     "calculator",
+     true
+    ]
+   ]
+  },
+  {
+   "method": "function_calling",
+   "task": 1,
+   "in_tok": 383,
+   "out_tok": 64,
+   "ok": true,
+   "steps": [
+    [
+     1,
+     "file_reader",
+     true
+    ]
+   ]
+  },
+  {
+   "method": "function_calling",
+   "task": 2,
+   "in_tok": 388,
+   "out_tok": 238,
+   "ok": true,
+   "steps": [
+    [
+     1,
+     "web_search",
+     true
+    ]
+   ]
+  },
+  {
+   "method": "function_calling",
+   "task": 3,
+   "in_tok": 389,
+   "out_tok": 252,
+   "ok": true,
+   "steps": [
+    [
+     1,
+     "file_reader",
+     true
+    ],
+    [
+     2,
+     "calculator",
+     true
+    ],
+    [
+     3,
+     "web_search",
+     true
+    ]
+   ]
+  },
+  {
+   "method": "function_calling",
+   "task": 4,
+   "in_tok": 379,
+   "out_tok": 316,
+   "ok": true,
+   "steps": [
+    [
+     1,
+     "calculator",
+     false
+    ]
+   ]
+  },
+  {
+   "method": "function_calling",
+   "task": 5,
+   "in_tok": 378,
+   "out_tok": 382,
+   "ok": true,
+   "steps": [
+    [
+     1,
+     "web_search",
+     false
+    ]
+   ]
+  },
+  {
+   "method": "function_calling",
+   "task": 6,
+   "in_tok": 375,
+   "out_tok": 379,
+   "ok": true,
+   "steps": [
+    [
+     1,
+     "web_search",
+     false
+    ]
+   ]
+  },
+  {
+   "method": "function_calling",
+   "task": 7,
+   "in_tok": 402,
+   "out_tok": 331,
+   "ok": true,
+   "steps": [
+    [
+     1,
+     "file_reader",
+     true
+    ],
+    [
+     2,
+     "calculator",
+     true
+    ],
+    [
+     3,
+     "web_search",
+     true
+    ],
+    [
+     4,
+     "calculator",
+     true
+    ],
+    [
+     5,
+     "calculator",
+     true
+    ]
+   ]
+  },
+  {
+   "method": "function_calling",
+   "task": 8,
+   "in_tok": 390,
+   "out_tok": 262,
+   "ok": true,
+   "steps": [
+    [
+     1,
+     "web_search",
+     true
+    ],
+    [
+     2,
+     "web_search",
+     true
+    ],
+    [
+     3,
+     "calculator",
+     true
+    ],
+    [
+     4,
+     "file_reader",
+     true
+    ]
+   ]
+  },
+  {
+   "method": "function_calling",
+   "task": 9,
+   "in_tok": 376,
+   "out_tok": 300,
+   "ok": true,
+   "steps": [
+    [
+     1,
+     "web_search",
+     false
+    ]
+   ]
+  },
+  {
+   "method": "json_schema",
+   "task": 0,
+   "in_tok": 350,
+   "out_tok": 214,
+   "ok": true,
+   "steps": [
+    [
+     1,
+     "web_search",
+     true
+    ],
+    [
+     2,
+     "web_search",
+     true
+    ],
+    [
+     3,
+     "calculator",
+     true
+    ]
+   ]
+  },
+  {
+   "method": "json_schema",
+   "task": 1,
+   "in_tok": 352,
+   "out_tok": 417,
+   "ok": true,
+   "steps": [
+    [
+     1,
+     "file_reader",
+     true
+    ]
+   ]
+  },
+  {
+   "method": "json_schema",
+   "task": 2,
+   "ok": false,
+   "error": "BadRequestError: Error code: 400 - {'error': {'message': 'Tool choice is none, but model called a tool', 'type': 'invalid_request_error', 'code': 'tool_use_failed', 'failed_gene"
+  },
+  {
+   "method": "json_schema",
+   "task": 3,
+   "in_tok": 358,
+   "out_tok": 244,
+   "ok": true,
+   "steps": [
+    [
+     1,
+     "file_reader",
+     true
+    ],
+    [
+     2,
+     "calculator",
+     true
+    ],
+    [
+     3,
+     "web_search",
+     true
+    ]
+   ]
+  },
+  {
+   "method": "json_schema",
+   "task": 4,
+   "in_tok": 348,
+   "out_tok": 145,
+   "ok": true,
+   "steps": [
+    [
+     1,
+     "calculator",
+     true
+    ]
+   ]
+  },
+  {
+   "method": "json_schema",
+   "task": 5,
+   "in_tok": 347,
+   "out_tok": 404,
+   "ok": true,
+   "steps": [
+    [
+     1,
+     "web_search",
+     false
+    ]
+   ]
+  },
+  {
+   "method": "json_schema",
+   "task": 6,
+   "in_tok": 344,
+   "out_tok": 327,
+   "ok": true,
+   "steps": [
+    [
+     1,
+     "web_search",
+     false
+    ]
+   ]
+  },
+  {
+   "method": "json_schema",
+   "task": 7,
+   "ok": false,
+   "error": "BadRequestError: Error code: 400 - {'error': {'message': \"Failed to validate JSON. Please adjust your prompt. See 'failed_generation' for more details.\", 'type': 'invalid_reques"
+  },
+  {
+   "method": "json_schema",
+   "task": 8,
+   "in_tok": 359,
+   "out_tok": 346,
+   "ok": true,
+   "steps": [
+    [
+     1,
+     "web_search",
+     true
+    ],
+    [
+     2,
+     "web_search",
+     true
+    ],
+    [
+     3,
+     "calculator",
+     true
+    ],
+    [
+     4,
+     "file_reader",
+     true
+    ]
+   ]
+  },
+  {
+   "method": "json_schema",
+   "task": 9,
+   "in_tok": 345,
+   "out_tok": 287,
+   "ok": true,
+   "steps": [
+    [
+     1,
+     "web_search",
+     false
+    ]
+   ]
+  }
+ ]
+}

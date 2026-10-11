@@ -1,0 +1,18 @@
+[project]
+name = "agent-token-firewall"
+version = "0.1.0"
+description = "Predict, monitor and control the token cost of LangGraph plan-and-execute agents"
+requires-python = ">=3.10"
+dependencies = ["pydantic>=2.5"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+langgraph = ["langgraph>=1.2", "langchain-core>=1.6", "langchain-groq>=1.1",
+             "python-dotenv>=1.0", "tiktoken>=0.11", "ddgs>=9"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["atf"]
