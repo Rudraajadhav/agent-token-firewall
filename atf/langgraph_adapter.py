@@ -97,6 +97,7 @@ EXECUTOR_PROBE = "ping"
 PLANNER_PROBE = "Write a haiku about autumn."
 PLANNER_PROBE_MAX_TOKENS = 256
 RATE_LIMIT_WAITS = (5, 15, 30, 60)
+MAX_RATE_LIMIT_WAIT = 120   # a longer retry-after means the daily quota is used up
 
 # Overhead measurement (see measure_overheads).
 DESC_LIMIT = 64          # step input_description is cut to this many tokens
@@ -148,28 +149,51 @@ class InputCounter:
 
 
 # ---- provider calls -----------------------------------------------------------
+def groq_kwargs(max_tokens: int) -> dict[str, Any]:
+    # max_retries=0: hidden retries would spend tokens the firewall never sees.
+    return dict(model=MODEL, temperature=0, max_retries=0,
+                reasoning_effort=REASONING_EFFORT, max_tokens=max_tokens)
+
+
 def groq_llm(max_tokens: int) -> BaseChatModel:
     from langchain_groq import ChatGroq
-    # max_retries=0: hidden retries would spend tokens the firewall never sees.
-    return ChatGroq(model=MODEL, temperature=0, max_retries=0,
-                    reasoning_effort=REASONING_EFFORT, max_tokens=max_tokens)
+    return ChatGroq(**groq_kwargs(max_tokens))
 
 
 def _is_rate_limit(e: Exception) -> bool:
     return getattr(e, "status_code", None) == 429 or type(e).__name__ == "RateLimitError"
 
 
+class RateLimitExhausted(RuntimeError):
+    """No more requests possible for now (429s kept coming, a long
+    retry-after, or a local daily limit). Nothing was spent, so it is never
+    charged; the caller should stop and resume later."""
+
+
+def _retry_after(e: Exception) -> float | None:
+    headers = getattr(getattr(e, "response", None), "headers", None) or {}
+    try:
+        return float(headers.get("retry-after"))
+    except (TypeError, ValueError):
+        return None
+
+
 def with_rate_limit_retry(fn: Callable[[], Any], sleep: Callable[[float], None] = time.sleep):
     """Retry only on 429 (the request was refused, no tokens were spent)."""
-    for wait in RATE_LIMIT_WAITS:
+    for wait in (*RATE_LIMIT_WAITS, None):
         try:
             return fn()
+        except RateLimitExhausted:
+            raise
         except Exception as e:
             if not _is_rate_limit(e):
                 raise
+            after = _retry_after(e)
+            if wait is None or (after is not None and after > MAX_RATE_LIMIT_WAIT):
+                raise RateLimitExhausted(f"rate limited (retry-after={after})") from e
+            wait = max(wait, after or 0)
             log.info("rate limited, waiting %ss", wait)
             sleep(wait)
-    return fn()
 
 
 def _usage(msg: AIMessage) -> tuple[int, int]:
@@ -403,7 +427,7 @@ class _Run:
         self.fw.check_call(est, final=final, plan=(kind == "plan"))
         try:
             result = with_rate_limit_retry(invoke, self.a.sleep)
-        except HardCapReached:
+        except (HardCapReached, RateLimitExhausted):
             raise
         except Exception as e:
             # The provider may have generated tokens without reporting usage.

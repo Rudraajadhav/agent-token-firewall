@@ -1,0 +1,5 @@
+Sprint retro
+
+Went well: faster ticket triage, inventory import shipped.
+Went badly: two missed handoffs, on-call pages at night.
+Actions: Lena to write an on-call runbook; Marco to add a handoff checklist; team to review both next sprint.

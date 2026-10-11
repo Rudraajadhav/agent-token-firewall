@@ -1,0 +1,6 @@
+Standup, Monday
+
+Aiko: finished the inventory import; blocked on warehouse west data.
+Tomas: fixing ticket T014; will pair with Lena.
+Lena: on call this week.
+Action: Omar to get west warehouse access for Aiko by Wednesday.

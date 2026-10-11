@@ -87,11 +87,20 @@ excluded from calibration ratios: `(actual - planning) / expected_execution`.
 
 ```bash
 .venv/bin/pip install -e ".[dev,langgraph]"
-.venv/bin/pytest -q                       # 570 tests, must stay green
+.venv/bin/pytest -q                       # 591 tests, must stay green
 .venv/bin/python examples/offline_demo.py
 ```
 
+## Phase 3 data collection
+
+- Seed once: `.venv/bin/python scripts/seed_registry.py`. Daily: `.venv/bin/python scripts/batch_runs.py`.
+- Runs must stay sequential (calibration leakage rule). Warm-up runs use label
+  `warmup:<type>` so their ratios never enter `<type>` calibration.
+- Steps cut off by the hard cap stay out of the registry on purpose (partial data
+  would make tools look cheaper). See README, Known limitations.
+- `web_search` treats ddgs's "No results found" exception as the output "No results."
+
 ## Phases
 
-1 core (done) · 2 LangGraph adapter with Groq (done) · 3 cold start /
+1 core (done) · 2 LangGraph adapter with Groq (done) · 3 cold start (tooling done, collecting) /
 real runs · 4 Streamlit dashboard · 5 evaluation.

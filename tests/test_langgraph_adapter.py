@@ -6,130 +6,18 @@ import pytest
 
 pytest.importorskip("langgraph")
 
-from langchain_core.messages import AIMessage, ToolMessage  # noqa: E402
+from fakes import FIXED, PER_MESSAGE, FakeBadRequest, FakeProvider, FakeRateLimit  # noqa: E402
 from langchain_core.tools import tool  # noqa: E402
 from langchain_core.utils.function_calling import convert_to_openai_tool  # noqa: E402
 
 from atf import Caps, Registry  # noqa: E402
 from atf.demo_tools import calculator, make_file_reader, web_search  # noqa: E402
-from atf.langgraph_adapter import (CALL_OVERHEAD_SAFETY, DESC_LIMIT, EXECUTOR_PROBE,  # noqa: E402
-                                   MSG_OVERHEAD_SAFETY, OVERHEAD_SYSTEM, PLANNER_PROBE,
-                                   FirewalledAgent, InputCounter, count_message, count_text,
-                                   margin)
+from atf.langgraph_adapter import (CALL_OVERHEAD_SAFETY, DESC_LIMIT,  # noqa: E402
+                                   MSG_OVERHEAD_SAFETY, FirewalledAgent, InputCounter,
+                                   count_text, margin)
 
 CAPS = Caps(max_output_tokens=100, max_calls_per_step=3, tool_output_limit=60,
             final_max_output_tokens=120, plan_max_output_tokens=200)
-FIXED, PER_MESSAGE = 20, 7   # the fake provider's chat-template overhead
-
-
-class FakeRateLimit(Exception):
-    status_code = 429
-
-
-class FakeBadRequest(Exception):
-    status_code = 400
-
-
-# ---- fake provider ---------------------------------------------------------
-class FakeProvider:
-    """Scripted model. Every non-probe call pops the next script item:
-    ("plan", [(tool, desc, required), ...]) | ("plan_bad",) |
-    ("tool", name, args, out) | ("tools", [(name, args), ...], out) |
-    ("text", content, out) | an Exception instance (raised)."""
-
-    def __init__(self, script):
-        self.script = list(script)
-        self.log = []      # (kind, max_tokens, input_tokens, output_tokens) per answered call
-        self.probes = 0
-        self.ids = 0
-
-    def factory(self, max_tokens):
-        return _Model(self, max_tokens, extra=0, kind="final")
-
-    def input_tokens(self, msgs, extra):
-        for i, m in enumerate(msgs):           # Groq-like check: no unanswered tool calls
-            if isinstance(m, AIMessage) and m.tool_calls:
-                answered = {t.tool_call_id for t in msgs[i + 1:] if isinstance(t, ToolMessage)}
-                if any(tc["id"] not in answered for tc in m.tool_calls):
-                    raise AssertionError("dangling tool call sent to the provider")
-        return FIXED + extra + sum(count_message(m) + PER_MESSAGE for m in msgs)
-
-    def respond(self, model, msgs, structured_schema=None):
-        inp = self.input_tokens(msgs, model.extra)
-        if msgs[0].content == OVERHEAD_SYSTEM:             # overhead probe conversation
-            self.probes += 1
-            n_results = sum(isinstance(m, ToolMessage) for m in msgs)
-            calls = [("echo", {"text": "alpha"})] if model.extra and n_results < 2 else []
-            return self._msg("" if calls else "done", calls, 0, inp, model), None
-        if len(msgs) == 2 and msgs[1].content in (EXECUTOR_PROBE, PLANNER_PROBE):
-            self.probes += 1
-            return self._msg("", [], 1, inp, model), structured_schema
-        item = self.script.pop(0)
-        if isinstance(item, Exception):
-            raise item
-        kind = item[0]
-        if kind in ("plan", "plan_bad"):
-            assert structured_schema is not None, "plan item used by a non-planner call"
-            if kind == "plan_bad":
-                return self._msg("not json", [], 40, inp, model, log="plan"), None
-            steps = [{"step_id": i + 1, "tool": t, "input_description": d, "required": r}
-                     for i, (t, d, r) in enumerate(item[1])]
-            raw = self._msg("", [("AgentPlan", {"steps": steps})], 40, inp, model, log="plan")
-            return raw, structured_schema.model_validate({"steps": steps})
-        assert structured_schema is None
-        calls = {"tool": lambda: [(item[1], item[2])], "tools": lambda: item[1],
-                 "text": lambda: []}[kind]()
-        return self._msg(item[1] if kind == "text" else "", calls, item[-1], inp, model,
-                         log=model.kind), None
-
-    def _msg(self, content, calls, out, inp, model, log=None):
-        """Usage like Groq: output_tokens = visible + reasoning, capped at max_tokens.
-        The scripted `out` is the total the model wants to produce."""
-        tcs = []
-        for name, args in calls:
-            self.ids += 1
-            tcs.append({"name": name, "args": args, "id": f"call_{self.ids}", "type": "tool_call"})
-        msg = AIMessage(content, tool_calls=tcs)
-        visible = count_message(msg)
-        total = min(max(out, visible + 3), model.max_tokens)
-        reasoning = max(0, total - visible)
-        msg.usage_metadata = {"input_tokens": inp, "output_tokens": total,
-                              "total_tokens": inp + total,
-                              "output_token_details": {"reasoning": reasoning}}
-        msg.response_metadata = {"system_fingerprint": "fp_test"}
-        if log:
-            self.log.append((log, model.max_tokens, inp, total))
-        return msg
-
-
-class _Model:
-    def __init__(self, provider, max_tokens, extra, kind):
-        self.p, self.max_tokens, self.extra, self.kind = provider, max_tokens, extra, kind
-
-    def bind_tools(self, tools, **kw):
-        extra = sum(count_text(json.dumps(convert_to_openai_tool(t))) for t in tools)
-        return _Model(self.p, self.max_tokens, extra, "step")
-
-    def with_structured_output(self, schema, method, include_raw):
-        assert method == "function_calling" and include_raw
-        return _Structured(self.p, self.max_tokens, schema)
-
-    def invoke(self, msgs):
-        return self.p.respond(self, msgs)[0]
-
-
-class _Structured:
-    def __init__(self, provider, max_tokens, schema):
-        self.p, self.max_tokens, self.schema = provider, max_tokens, schema
-        self.extra = count_text(json.dumps(schema.model_json_schema()))
-        self.kind = "plan"
-
-    def invoke(self, msgs):
-        raw, parsed = self.p.respond(self, msgs, self.schema)
-        err = None if parsed is not None or msgs[1].content == PLANNER_PROBE else ValueError("bad")
-        return {"raw": raw, "parsed": parsed, "parsing_error": err}
-
-
 # ---- helpers ---------------------------------------------------------------
 @tool
 def big(query: str) -> str:
@@ -438,11 +326,49 @@ def test_file_reader_sandbox(tmp_path):
     assert "not found" in fr.invoke({"path": "missing.txt"}) and "a.txt" in fr.invoke({"path": "x"})
 
 
-def test_web_search_failure_is_text(monkeypatch):
+def fake_clock(monkeypatch):
+    import atf.demo_tools as dt
+    now = [1000.0]
+    sleeps = []
+    monkeypatch.setattr(dt, "_clock", lambda: now[0])
+    monkeypatch.setattr(dt, "_sleep", lambda s: (sleeps.append(s), now.__setitem__(0, now[0] + s)))
+    monkeypatch.setattr(dt, "_last_search", [float("-inf")])
+    return sleeps
+
+
+def test_web_search_failure_is_text_after_one_retry(monkeypatch):
     import ddgs
+    sleeps = fake_clock(monkeypatch)
+    calls = []
 
     class Boom:
         def text(self, *a, **k):
+            calls.append(1)
             raise RuntimeError("offline")
     monkeypatch.setattr(ddgs, "DDGS", Boom)
     assert web_search.invoke({"query": "x"}).startswith("Search failed")
+    assert len(calls) == 2 and sleeps[0] == 10.0
+
+
+def test_web_search_empty_result_is_not_a_failure(monkeypatch):
+    import ddgs
+    fake_clock(monkeypatch)
+
+    class Empty:
+        def text(self, *a, **k):
+            raise RuntimeError("No results found.")   # what ddgs raises, by message
+    monkeypatch.setattr(ddgs, "DDGS", Empty)
+    assert web_search.invoke({"query": "x"}) == "No results."
+
+
+def test_web_searches_are_spaced(monkeypatch):
+    import ddgs
+    sleeps = fake_clock(monkeypatch)
+
+    class Ok:
+        def text(self, query, max_results):
+            return [{"title": query, "body": "b", "href": "h"}]
+    monkeypatch.setattr(ddgs, "DDGS", Ok)
+    web_search.invoke({"query": "a"})
+    web_search.invoke({"query": "b"})
+    assert sleeps == [3.0]

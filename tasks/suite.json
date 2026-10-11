@@ -1,0 +1,768 @@
+{
+ "version": 1,
+ "types": {
+  "file_qa": {
+   "expected_tools": [
+    "file_reader"
+   ],
+   "variants": [
+    {
+     "id": "file_qa-000",
+     "task": "Read inventory.csv and list the products below their reorder level in the west warehouse."
+    },
+    {
+     "id": "file_qa-001",
+     "task": "Read sales.csv and compute the total units sold in the east region."
+    },
+    {
+     "id": "file_qa-002",
+     "task": "Read support_tickets.csv and count how many tickets are about the widget."
+    },
+    {
+     "id": "file_qa-003",
+     "task": "Read sales_2024.csv and compute the total 2024 revenue for the north region."
+    },
+    {
+     "id": "file_qa-004",
+     "task": "Read sales.csv and compute the total 2026 revenue for the north region."
+    },
+    {
+     "id": "file_qa-005",
+     "task": "Read support_tickets.csv and count the medium-priority tickets that are still open."
+    },
+    {
+     "id": "file_qa-006",
+     "task": "Read sales_2025.csv and compute the total 2025 revenue for the north region."
+    },
+    {
+     "id": "file_qa-007",
+     "task": "Read logs/server.log and count the ERROR lines for the payments service."
+    },
+    {
+     "id": "file_qa-008",
+     "task": "Read sales_2025.csv and compute the total 2025 revenue for the east region."
+    },
+    {
+     "id": "file_qa-009",
+     "task": "Read support_tickets.csv and count how many tickets are about the gizmo."
+    },
+    {
+     "id": "file_qa-010",
+     "task": "Read notes/standup_wed.txt and list the action items with their owners."
+    },
+    {
+     "id": "file_qa-011",
+     "task": "Read sales_2025.csv and compute the total units sold in the north region."
+    },
+    {
+     "id": "file_qa-012",
+     "task": "Read sales.csv and compute the total 2026 revenue for the east region."
+    },
+    {
+     "id": "file_qa-013",
+     "task": "Read sales_2025.csv and compute the total units sold in the south region."
+    },
+    {
+     "id": "file_qa-014",
+     "task": "Read sales_2024.csv and compute the total units sold in the south region."
+    },
+    {
+     "id": "file_qa-015",
+     "task": "Read sales_2024.csv and compute the total units sold in the east region."
+    },
+    {
+     "id": "file_qa-016",
+     "task": "Read notes/meeting.txt and list the action items with their owners."
+    },
+    {
+     "id": "file_qa-017",
+     "task": "Read logs/server.log and count the ERROR lines for the auth service."
+    },
+    {
+     "id": "file_qa-018",
+     "task": "Read sales_2024.csv and compute the total 2024 revenue for the west region."
+    },
+    {
+     "id": "file_qa-019",
+     "task": "Read sales_2024.csv and compute the total 2024 revenue for the east region."
+    },
+    {
+     "id": "file_qa-020",
+     "task": "Read sales_2024.csv and compute the total units sold in the north region."
+    },
+    {
+     "id": "file_qa-021",
+     "task": "Read employees.csv and compute the average salary of the support team."
+    },
+    {
+     "id": "file_qa-022",
+     "task": "Read sales.csv and compute the total 2026 revenue for the west region."
+    },
+    {
+     "id": "file_qa-023",
+     "task": "Read support_tickets.csv and count how many tickets are about the gadget."
+    },
+    {
+     "id": "file_qa-024",
+     "task": "Read sales_2025.csv and compute the total 2025 revenue for the south region."
+    },
+    {
+     "id": "file_qa-025",
+     "task": "Read logs/server.log and count the ERROR lines for the worker service."
+    },
+    {
+     "id": "file_qa-026",
+     "task": "Read inventory.csv and list the products below their reorder level in the south warehouse."
+    },
+    {
+     "id": "file_qa-027",
+     "task": "Read sales_2024.csv and compute the total 2024 revenue for the south region."
+    },
+    {
+     "id": "file_qa-028",
+     "task": "Read sales.csv and compute the total 2026 revenue for the south region."
+    },
+    {
+     "id": "file_qa-029",
+     "task": "Read support_tickets.csv and count how many tickets are about the doohickey."
+    },
+    {
+     "id": "file_qa-030",
+     "task": "Read support_tickets.csv and count how many tickets are about the sprocket."
+    },
+    {
+     "id": "file_qa-031",
+     "task": "Read notes/standup_mon.txt and list the action items with their owners."
+    },
+    {
+     "id": "file_qa-032",
+     "task": "Read logs/server.log and count the ERROR lines for the api service."
+    },
+    {
+     "id": "file_qa-033",
+     "task": "Read sales_2024.csv and compute the total units sold in the west region."
+    },
+    {
+     "id": "file_qa-034",
+     "task": "Read employees.csv and compute the average salary of the ops team."
+    },
+    {
+     "id": "file_qa-035",
+     "task": "Read sales_2025.csv and compute the total units sold in the west region."
+    },
+    {
+     "id": "file_qa-036",
+     "task": "Read notes/retro.txt and list the action items with their owners."
+    },
+    {
+     "id": "file_qa-037",
+     "task": "Read sales_2025.csv and compute the total 2025 revenue for the west region."
+    },
+    {
+     "id": "file_qa-038",
+     "task": "Read notes/incident_report.txt and list the action items with their owners."
+    },
+    {
+     "id": "file_qa-039",
+     "task": "Read employees.csv and compute the average salary of the sales team."
+    },
+    {
+     "id": "file_qa-040",
+     "task": "Read sales_2025.csv and compute the total units sold in the east region."
+    },
+    {
+     "id": "file_qa-041",
+     "task": "Read inventory.csv and list the products below their reorder level in the east warehouse."
+    },
+    {
+     "id": "file_qa-042",
+     "task": "Read sales.csv and compute the total units sold in the south region."
+    },
+    {
+     "id": "file_qa-043",
+     "task": "Read support_tickets.csv and count the low-priority tickets that are still open."
+    },
+    {
+     "id": "file_qa-044",
+     "task": "Read sales.csv and compute the total units sold in the north region."
+    },
+    {
+     "id": "file_qa-045",
+     "task": "Read support_tickets.csv and count the high-priority tickets that are still open."
+    },
+    {
+     "id": "file_qa-046",
+     "task": "Read logs/server.log and count the ERROR lines for the search service."
+    },
+    {
+     "id": "file_qa-047",
+     "task": "Read inventory.csv and list the products below their reorder level in the north warehouse."
+    },
+    {
+     "id": "file_qa-048",
+     "task": "Read sales.csv and compute the total units sold in the west region."
+    }
+   ]
+  },
+  "web_fact": {
+   "expected_tools": [
+    "web_search"
+   ],
+   "variants": [
+    {
+     "id": "web_fact-000",
+     "task": "Search the web: in what year was Harvard University founded?"
+    },
+    {
+     "id": "web_fact-001",
+     "task": "Search the web: in what year was Mozilla founded?"
+    },
+    {
+     "id": "web_fact-002",
+     "task": "Search the web: in what year was the BBC founded?"
+    },
+    {
+     "id": "web_fact-003",
+     "task": "Search the web: in what year was the Smithsonian Institution founded?"
+    },
+    {
+     "id": "web_fact-004",
+     "task": "Search the web: in what year was Sony founded?"
+    },
+    {
+     "id": "web_fact-005",
+     "task": "Search the web: in what year was Philips founded?"
+    },
+    {
+     "id": "web_fact-006",
+     "task": "Search the web: in what year was the Louvre museum founded?"
+    },
+    {
+     "id": "web_fact-007",
+     "task": "Search the web: in what year was Tata Group founded?"
+    },
+    {
+     "id": "web_fact-008",
+     "task": "Search the web: in what year was Lego founded?"
+    },
+    {
+     "id": "web_fact-009",
+     "task": "Search the web: in what year was Nintendo founded?"
+    },
+    {
+     "id": "web_fact-010",
+     "task": "Search the web: in what year was Infosys founded?"
+    },
+    {
+     "id": "web_fact-011",
+     "task": "Search the web: in what year was Nestlé founded?"
+    },
+    {
+     "id": "web_fact-012",
+     "task": "Search the web: in what year was Alibaba founded?"
+    },
+    {
+     "id": "web_fact-013",
+     "task": "Search the web: in what year was IKEA founded?"
+    },
+    {
+     "id": "web_fact-014",
+     "task": "Search the web: in what year was the Red Cross founded?"
+    },
+    {
+     "id": "web_fact-015",
+     "task": "Search the web: in what year was Carlsberg founded?"
+    },
+    {
+     "id": "web_fact-016",
+     "task": "Search the web: in what year was Panasonic founded?"
+    },
+    {
+     "id": "web_fact-017",
+     "task": "Search the web: in what year was UNICEF founded?"
+    },
+    {
+     "id": "web_fact-018",
+     "task": "Search the web: in what year was Oxford University founded?"
+    },
+    {
+     "id": "web_fact-019",
+     "task": "Search the web: in what year was Samsung founded?"
+    },
+    {
+     "id": "web_fact-020",
+     "task": "Search the web: in what year was Volkswagen founded?"
+    },
+    {
+     "id": "web_fact-021",
+     "task": "Search the web: in what year was Baidu founded?"
+    },
+    {
+     "id": "web_fact-022",
+     "task": "Search the web: in what year was the University of Tokyo founded?"
+    },
+    {
+     "id": "web_fact-023",
+     "task": "Search the web: in what year was Shopify founded?"
+    },
+    {
+     "id": "web_fact-024",
+     "task": "Search the web: in what year was Michelin founded?"
+    },
+    {
+     "id": "web_fact-025",
+     "task": "Search the web: in what year was Boeing founded?"
+    },
+    {
+     "id": "web_fact-026",
+     "task": "Search the web: in what year was Honda founded?"
+    },
+    {
+     "id": "web_fact-027",
+     "task": "Search the web: in what year was Heineken founded?"
+    },
+    {
+     "id": "web_fact-028",
+     "task": "Search the web: in what year was Nokia founded?"
+    },
+    {
+     "id": "web_fact-029",
+     "task": "Search the web: in what year was Canon founded?"
+    },
+    {
+     "id": "web_fact-030",
+     "task": "Search the web: in what year was Toyota founded?"
+    },
+    {
+     "id": "web_fact-031",
+     "task": "Search the web: in what year was Airbus founded?"
+    },
+    {
+     "id": "web_fact-032",
+     "task": "Search the web: in what year was FIFA founded?"
+    },
+    {
+     "id": "web_fact-033",
+     "task": "Search the web: in what year was Reuters founded?"
+    },
+    {
+     "id": "web_fact-034",
+     "task": "Search the web: in what year was Spotify founded?"
+    },
+    {
+     "id": "web_fact-035",
+     "task": "Search the web: in what year was Ericsson founded?"
+    },
+    {
+     "id": "web_fact-036",
+     "task": "Search the web: in what year was Hyundai founded?"
+    },
+    {
+     "id": "web_fact-037",
+     "task": "Search the web: in what year was Siemens founded?"
+    },
+    {
+     "id": "web_fact-038",
+     "task": "Search the web: in what year was Ferrari founded?"
+    },
+    {
+     "id": "web_fact-039",
+     "task": "Search the web: in what year was the London Underground founded?"
+    },
+    {
+     "id": "web_fact-040",
+     "task": "Search the web: in what year was the International Olympic Committee founded?"
+    },
+    {
+     "id": "web_fact-041",
+     "task": "Search the web: in what year was Adidas founded?"
+    },
+    {
+     "id": "web_fact-042",
+     "task": "Search the web: in what year was Rolex founded?"
+    },
+    {
+     "id": "web_fact-043",
+     "task": "Search the web: in what year was Unilever founded?"
+    },
+    {
+     "id": "web_fact-044",
+     "task": "Search the web: in what year was Wikipedia founded?"
+    }
+   ]
+  },
+  "web_calc": {
+   "expected_tools": [
+    "web_search",
+    "calculator"
+   ],
+   "variants": [
+    {
+     "id": "web_calc-000",
+     "task": "Search the web for the populations of Seoul and Chicago, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-001",
+     "task": "Search the web for the populations of Paris and Manila, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-002",
+     "task": "Search the web for the populations of Lima and São Paulo, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-003",
+     "task": "Search the web for the populations of Mumbai and Nairobi, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-004",
+     "task": "Search the web for the populations of Paris and Cairo, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-005",
+     "task": "Search the web for the populations of Paris and Rome, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-006",
+     "task": "Search the web for the populations of Istanbul and Nairobi, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-007",
+     "task": "Search the web for the populations of Bangkok and Rome, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-008",
+     "task": "Search the web for the populations of Istanbul and Manila, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-009",
+     "task": "Search the web for the populations of Manila and Paris, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-010",
+     "task": "Search the web for the populations of Lagos and Bogotá, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-011",
+     "task": "Search the web for the populations of Istanbul and Seoul, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-012",
+     "task": "Search the web for the populations of Mumbai and Manila, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-013",
+     "task": "Search the web for the populations of Lima and Bogotá, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-014",
+     "task": "Search the web for the populations of Nairobi and Mumbai, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-015",
+     "task": "Search the web for the populations of Chicago and Toronto, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-016",
+     "task": "Search the web for the populations of Paris and Lagos, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-017",
+     "task": "Search the web for the populations of Rome and Mumbai, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-018",
+     "task": "Search the web for the populations of Bogotá and Toronto, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-019",
+     "task": "Search the web for the populations of Rome and Lagos, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-020",
+     "task": "Search the web for the populations of Lima and Berlin, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-021",
+     "task": "Search the web for the populations of Manila and Seoul, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-022",
+     "task": "Search the web for the populations of Bangkok and Madrid, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-023",
+     "task": "Search the web for the populations of São Paulo and Cairo, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-024",
+     "task": "Search the web for the populations of Jakarta and Paris, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-025",
+     "task": "Search the web for the populations of Bangkok and Lima, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-026",
+     "task": "Search the web for the populations of Manila and Jakarta, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-027",
+     "task": "Search the web for the populations of Lagos and Rome, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-028",
+     "task": "Search the web for the populations of Lima and Madrid, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-029",
+     "task": "Search the web for the populations of Manila and Mumbai, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-030",
+     "task": "Search the web for the populations of Nairobi and Bangkok, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-031",
+     "task": "Search the web for the populations of Madrid and Bogotá, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-032",
+     "task": "Search the web for the populations of Madrid and Berlin, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-033",
+     "task": "Search the web for the populations of Seoul and Cairo, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-034",
+     "task": "Search the web for the populations of Rome and Manila, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-035",
+     "task": "Search the web for the populations of Manila and Toronto, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-036",
+     "task": "Search the web for the populations of Cairo and Manila, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-037",
+     "task": "Search the web for the populations of Manila and Istanbul, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-038",
+     "task": "Search the web for the populations of Lagos and Manila, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-039",
+     "task": "Search the web for the populations of Lima and Paris, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-040",
+     "task": "Search the web for the populations of Mumbai and Chicago, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-041",
+     "task": "Search the web for the populations of Lagos and Cairo, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-042",
+     "task": "Search the web for the populations of Bogotá and Lagos, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-043",
+     "task": "Search the web for the populations of Rome and São Paulo, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-044",
+     "task": "Search the web for the populations of Berlin and Seoul, then compute the ratio of the first to the second."
+    }
+   ]
+  },
+  "direct": {
+   "expected_tools": [],
+   "variants": [
+    {
+     "id": "direct-000",
+     "task": "Explain machine learning in two sentences."
+    },
+    {
+     "id": "direct-001",
+     "task": "Explain natural selection in two sentences."
+    },
+    {
+     "id": "direct-002",
+     "task": "Explain DNA replication in two sentences."
+    },
+    {
+     "id": "direct-003",
+     "task": "Explain climate versus weather in two sentences."
+    },
+    {
+     "id": "direct-004",
+     "task": "Explain renewable energy in two sentences."
+    },
+    {
+     "id": "direct-005",
+     "task": "Explain carbon dating in two sentences."
+    },
+    {
+     "id": "direct-006",
+     "task": "Explain gravity in two sentences."
+    },
+    {
+     "id": "direct-007",
+     "task": "Explain an index fund in two sentences."
+    },
+    {
+     "id": "direct-008",
+     "task": "Explain antibiotic resistance in two sentences."
+    },
+    {
+     "id": "direct-009",
+     "task": "Explain the immune system in two sentences."
+    },
+    {
+     "id": "direct-010",
+     "task": "Explain a mortgage in two sentences."
+    },
+    {
+     "id": "direct-011",
+     "task": "Explain the stock market in two sentences."
+    },
+    {
+     "id": "direct-012",
+     "task": "Explain a black hole in two sentences."
+    },
+    {
+     "id": "direct-013",
+     "task": "Explain an algorithm in two sentences."
+    },
+    {
+     "id": "direct-014",
+     "task": "Explain a virus versus a bacterium in two sentences."
+    },
+    {
+     "id": "direct-015",
+     "task": "Explain a hurricane in two sentences."
+    },
+    {
+     "id": "direct-016",
+     "task": "Explain cognitive bias in two sentences."
+    },
+    {
+     "id": "direct-017",
+     "task": "Explain the Doppler effect in two sentences."
+    },
+    {
+     "id": "direct-018",
+     "task": "Explain opportunity cost in two sentences."
+    },
+    {
+     "id": "direct-019",
+     "task": "Explain compound interest in two sentences."
+    },
+    {
+     "id": "direct-020",
+     "task": "Explain a blockchain in two sentences."
+    },
+    {
+     "id": "direct-021",
+     "task": "Explain a vaccine in two sentences."
+    },
+    {
+     "id": "direct-022",
+     "task": "Explain a tariff in two sentences."
+    },
+    {
+     "id": "direct-023",
+     "task": "Explain the water cycle in two sentences."
+    },
+    {
+     "id": "direct-024",
+     "task": "Explain the scientific method in two sentences."
+    },
+    {
+     "id": "direct-025",
+     "task": "Explain plate tectonics in two sentences."
+    },
+    {
+     "id": "direct-026",
+     "task": "Explain entropy in two sentences."
+    },
+    {
+     "id": "direct-027",
+     "task": "Explain a neural network in two sentences."
+    },
+    {
+     "id": "direct-028",
+     "task": "Explain biodiversity in two sentences."
+    },
+    {
+     "id": "direct-029",
+     "task": "Explain a GPS receiver in two sentences."
+    },
+    {
+     "id": "direct-030",
+     "task": "Explain the speed of light in two sentences."
+    },
+    {
+     "id": "direct-031",
+     "task": "Explain a semiconductor in two sentences."
+    },
+    {
+     "id": "direct-032",
+     "task": "Explain a recession in two sentences."
+    },
+    {
+     "id": "direct-033",
+     "task": "Explain an API in two sentences."
+    },
+    {
+     "id": "direct-034",
+     "task": "Explain an ecosystem in two sentences."
+    },
+    {
+     "id": "direct-035",
+     "task": "Explain a democracy in two sentences."
+    },
+    {
+     "id": "direct-036",
+     "task": "Explain supply and demand in two sentences."
+    },
+    {
+     "id": "direct-037",
+     "task": "Explain the business cycle in two sentences."
+    },
+    {
+     "id": "direct-038",
+     "task": "Explain the greenhouse effect in two sentences."
+    },
+    {
+     "id": "direct-039",
+     "task": "Explain photosynthesis in two sentences."
+    },
+    {
+     "id": "direct-040",
+     "task": "Explain osmosis in two sentences."
+    },
+    {
+     "id": "direct-041",
+     "task": "Explain a credit score in two sentences."
+    },
+    {
+     "id": "direct-042",
+     "task": "Explain public-key cryptography in two sentences."
+    },
+    {
+     "id": "direct-043",
+     "task": "Explain a placebo in two sentences."
+    },
+    {
+     "id": "direct-044",
+     "task": "Explain inflation in two sentences."
+    }
+   ]
+  }
+ }
+}

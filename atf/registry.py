@@ -62,9 +62,10 @@ CREATE TABLE IF NOT EXISTS step_log (
 @dataclass(frozen=True)
 class ToolStats:
     tool: str
-    median: dict[str, float]
+    median: dict[str, float]   # only metrics that have data
     p90: dict[str, float]
-    n: int  # smallest sample count across the three metrics
+    n: int                     # smallest sample count across the metrics that have data
+    missing: frozenset[str] = frozenset()   # metrics with no data yet
 
 
 def _quantile(sorted_vals: list[int], q: float) -> float:
@@ -106,19 +107,27 @@ class Registry:
         return sorted(r[0] for r in rows)
 
     def stats(self, tool: str) -> ToolStats | None:
-        """Median and p90 per metric, or None if any metric has no data."""
-        median, p90, counts = {}, {}, []
+        """Median and p90 per metric that has data; None if no metric has data.
+
+        Metrics without data are listed in `missing`; the estimator uses
+        their cap and marks the tool low confidence.
+        """
+        median, p90, counts, missing = {}, {}, [], set()
         for metric in METRICS:
             if tool == FINAL and metric != "llm_output_tokens":
                 median[metric] = p90[metric] = 0.0 if metric == "tool_output_tokens" else 1.0
                 continue
             vals = self._recent(tool, metric)
             if not vals:
-                return None
+                missing.add(metric)
+                continue
             median[metric] = _median(vals)
             p90[metric] = _quantile(vals, 0.9)
             counts.append(len(vals))
-        return ToolStats(tool=tool, median=median, p90=p90, n=min(counts))
+        if not counts:
+            return None
+        return ToolStats(tool=tool, median=median, p90=p90, n=min(counts),
+                         missing=frozenset(missing))
 
     # ---- calibration ratios -------------------------------------------
     def add_ratio(self, task_type: str, kind: str, ratio: float) -> None:

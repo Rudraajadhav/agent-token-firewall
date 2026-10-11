@@ -1,0 +1,200 @@
+"""Cold start, step 2 (design doc §12): batches of real agent runs.
+
+- Runs are strictly sequential, so each run's Expected comes from a registry
+  that did not contain it (the leakage rule calibration depends on).
+- Warm-up runs are labelled `warmup:<type>`, so their ratios (priced from
+  an almost empty registry, hence far too small) never enter that type's
+  calibration. A type leaves warm-up when every expected tool and the final
+  call have all metrics with >= MIN_CONFIDENT_SAMPLES samples, or after
+  `warmup_max` runs. It never goes back.
+- An append-only JSONL ledger makes batches resumable: every finished run is
+  skipped next time; a run aborted by rate limits is retried.
+- Each batch starts with a drift check: S and the overheads are re-measured
+  and compared with a stored baseline. This is the only way to notice a
+  silent model change on Groq.
+"""
+from __future__ import annotations
+
+import json
+import statistics
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from .calibration import conformal_k
+from .estimator import MIN_CONFIDENT_SAMPLES
+from .langgraph_adapter import FirewalledAgent, RateLimitExhausted, RunResult
+from .registry import FINAL, Registry
+
+WARMUP_PREFIX = "warmup:"
+DRIFT_TOLERANCE = 2   # tokens
+
+
+# ---- suite and ledger ------------------------------------------------------
+def load_suite(path: str | Path) -> dict[str, Any]:
+    return json.loads(Path(path).read_text())
+
+
+def read_ledger(path: str | Path) -> list[dict[str, Any]]:
+    if not Path(path).exists():
+        return []
+    return [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
+
+
+def append_ledger(path: str | Path, entry: dict[str, Any]) -> None:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as f:
+        f.write(json.dumps({"ts": time.time(), **entry}, ensure_ascii=False) + "\n")
+
+
+def run_entries(ledger: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [e for e in ledger if e.get("event") == "run"]
+
+
+def finished_ids(ledger: list[dict[str, Any]]) -> set[str]:
+    return {e["variant"] for e in run_entries(ledger) if e["outcome"] != "aborted"}
+
+
+def queue(suite: dict[str, Any], done: set[str]) -> list[tuple[str, dict[str, str]]]:
+    """Round-robin over task types, so every batch covers every type."""
+    lists = {t: [v for v in spec["variants"] if v["id"] not in done]
+             for t, spec in suite["types"].items()}
+    out = []
+    for i in range(max((len(v) for v in lists.values()), default=0)):
+        for t, variants in lists.items():
+            if i < len(variants):
+                out.append((t, variants[i]))
+    return out
+
+
+# ---- warm-up ---------------------------------------------------------------
+def tool_is_warm(reg: Registry, tool: str) -> bool:
+    st = reg.stats(tool)
+    return st is not None and not st.missing and st.n >= MIN_CONFIDENT_SAMPLES
+
+
+def label_for(task_type: str, expected_tools: list[str], reg: Registry,
+              ledger: list[dict[str, Any]], warmup_max: int) -> str:
+    runs = [e for e in run_entries(ledger) if e["task_type"] == task_type and e["outcome"] != "aborted"]
+    if any(not e["label"].startswith(WARMUP_PREFIX) for e in runs):
+        return task_type                                     # never back to warm-up
+    warm = all(tool_is_warm(reg, t) for t in [*expected_tools, FINAL])
+    if warm or len(runs) >= warmup_max:
+        return task_type
+    return WARMUP_PREFIX + task_type
+
+
+# ---- drift -----------------------------------------------------------------
+def measurements(agent: FirewalledAgent) -> dict[str, int]:
+    return {"S_exec": agent.S_exec, "S_plan": agent.S_plan, "overhead_step": agent.overhead.step,
+            "overhead_call": agent.overhead.call, "overhead_final": agent.overhead.final}
+
+
+def check_drift(agent: FirewalledAgent, state_path: str | Path, ledger_path: str | Path,
+                accept: bool = False) -> list[str]:
+    """Compare fresh measurements with the stored baseline. Returns the
+    differences beyond DRIFT_TOLERANCE (empty if none or if accepted)."""
+    state = json.loads(Path(state_path).read_text()) if Path(state_path).exists() else {}
+    now = measurements(agent)
+    base = state.get("baseline")
+    diffs = [] if base is None else [f"{k}: {base.get(k)} -> {v}" for k, v in now.items()
+                                     if base.get(k) is None or abs(v - base[k]) > DRIFT_TOLERANCE]
+    if diffs:
+        append_ledger(ledger_path, {"event": "drift", "diffs": diffs, "accepted": accept})
+    if base is None or accept:
+        state["baseline"] = now
+        Path(state_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(state_path).write_text(json.dumps(state, indent=1))
+        return []
+    return diffs
+
+
+# ---- running ---------------------------------------------------------------
+def ledger_entry(task_type: str, label: str, variant: dict[str, str], r: RunResult) -> dict[str, Any]:
+    f, fw = r.first_report, r.firewall
+    measured = [c for c in r.calls if c.real_input is not None]
+    return {
+        "event": "run", "variant": variant["id"], "task_type": task_type, "label": label,
+        "task": variant["task"], "outcome": r.outcome, "spent": r.spent, "budget": r.budget,
+        "planning": fw.planning_spent if fw else None,
+        "expected": f.expected_total if f else None, "high": f.high_total if f else None,
+        "ceiling": f.ceiling_total if f else None,
+        "high_is_fallback": f.high_is_fallback if f else None,
+        "low_confidence": f.low_confidence_tools if f else None,
+        "plan": [s.tool for s in r.plan.steps] if r.plan else None,
+        "tier": fw.tier if fw else None, "replanned": fw.replanned if fw else None,
+        "clean": bool(fw and r.outcome == "completed" and fw.tier == 0 and not fw.replanned),
+        "calls": len(r.calls), "rejected": sum(c.error is not None for c in r.calls),
+        "margin_violations": len(r.margin_violations),
+        "min_margin": min((c.est_input - c.real_input for c in measured), default=None),
+        "run_id": fw.run_id if fw else None, "answer": (r.answer or "")[:300],
+    }
+
+
+@dataclass
+class BatchResult:
+    runs: int = 0
+    stopped_by: str = "suite finished"
+    outcomes: dict[str, int] = field(default_factory=dict)
+
+
+def run_batch(agent: FirewalledAgent, reg: Registry, suite: dict[str, Any],
+              ledger_path: str | Path, budget: int = 20_000, max_runs: int | None = None,
+              warmup_max: int = 15, log: Callable[[str], None] = print) -> BatchResult:
+    result = BatchResult()
+    for task_type, variant in queue(suite, finished_ids(read_ledger(ledger_path))):
+        if max_runs is not None and result.runs >= max_runs:
+            result.stopped_by = f"--max-runs {max_runs}"
+            break
+        label = label_for(task_type, suite["types"][task_type]["expected_tools"], reg,
+                          read_ledger(ledger_path), warmup_max)
+        try:
+            r = agent.run(variant["task"], budget=budget, task_type=label)
+        except RateLimitExhausted as e:
+            append_ledger(ledger_path, {"event": "run", "variant": variant["id"],
+                                        "task_type": task_type, "label": label,
+                                        "task": variant["task"], "outcome": "aborted",
+                                        "reason": str(e)})
+            result.stopped_by = f"rate limit: {e}"
+            break
+        entry = ledger_entry(task_type, label, variant, r)
+        append_ledger(ledger_path, entry)
+        result.runs += 1
+        result.outcomes[r.outcome] = result.outcomes.get(r.outcome, 0) + 1
+        log(f"{variant['id']:13} {label:18} {r.outcome:17} spent={r.spent:6} "
+            f"expected={entry['expected']} high={entry['high']}")
+    return result
+
+
+# ---- report ----------------------------------------------------------------
+def report(ledger: list[dict[str, Any]], reg: Registry, coverage: float = 0.9) -> str:
+    runs = run_entries(ledger)
+    lines = []
+    for task_type in sorted({e["task_type"] for e in runs}):
+        mine = [e for e in runs if e["task_type"] == task_type]
+        warm = [e for e in mine if e["label"].startswith(WARMUP_PREFIX)]
+        real = [e for e in mine if not e["label"].startswith(WARMUP_PREFIX)]
+        outcomes: dict[str, int] = {}
+        for e in mine:
+            outcomes[e["outcome"]] = outcomes.get(e["outcome"], 0) + 1
+        ratios = reg.ratios(task_type, "total")
+        k = conformal_k(ratios, coverage)
+        clean = [e for e in real if e.get("clean")]
+        calibrated = [e for e in clean if not e["high_is_fallback"]]
+        covered = sum(e["spent"] <= e["high"] for e in calibrated)
+        errors = [abs(e["spent"] - e["expected"]) / e["spent"] for e in clean if e["spent"]]
+        lines += [
+            f"{task_type}: {len(mine)} runs ({len(warm)} warm-up, {len(real)} calibration); "
+            f"outcomes {outcomes}",
+            f"  calibration ratios n={len(ratios)}  k={k if k is None else round(k, 3)}  "
+            f"(High needs n>=9)",
+            f"  coverage: {covered}/{len(calibrated)} clean runs with a calibrated High finished at "
+            f"or under it" + ("" if calibrated else " (none yet)"),
+            f"  median |actual-expected|/actual on clean runs: "
+            f"{statistics.median(errors):.0%}" if errors else "  prediction error: no clean runs yet",
+        ]
+    drift = [e for e in ledger if e.get("event") == "drift"]
+    if drift:
+        lines.append(f"drift events: {len(drift)} (last: {drift[-1]['diffs']})")
+    return "\n".join(lines) or "no runs yet"

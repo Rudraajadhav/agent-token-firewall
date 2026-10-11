@@ -87,9 +87,10 @@ def expected_params(steps: list[PlanStep], caps: Caps, registry: Registry
                     ) -> tuple[list[StepParams], list[str]]:
     """Median-based parameters, clamped to caps.
 
-    A tool with no data uses its ceiling values and is reported as low
-    confidence. A tool with fewer than MIN_CONFIDENT_SAMPLES is also
-    reported as low confidence but still uses its data.
+    A metric with no data uses its cap (its ceiling value), so a tool seeded
+    with tool outputs only still gets a usable, conservative Expected. A tool
+    with any metric missing, or fewer than MIN_CONFIDENT_SAMPLES in some
+    metric, is reported as low confidence.
     """
     params, low_conf = [], []
     for s in steps:
@@ -98,21 +99,23 @@ def expected_params(steps: list[PlanStep], caps: Caps, registry: Registry
             params.append(ceiling_params([s], caps)[0])
             low_conf.append(s.tool)
             continue
-        if st.n < MIN_CONFIDENT_SAMPLES:
+        if st.missing or st.n < MIN_CONFIDENT_SAMPLES:
             low_conf.append(s.tool)
         m = st.median
+        median_or_cap = lambda metric, cap, lo=0: min(cap, max(lo, round(m[metric]))) \
+            if metric in m else cap
         params.append(StepParams(
             tool=s.tool,
-            calls=min(caps.max_calls_per_step, max(1, round(m["calls_per_step"]))),
-            tool_output=min(caps.tool_output_limit, round(m["tool_output_tokens"])),
-            llm_output=min(caps.max_output_tokens, round(m["llm_output_tokens"])),
+            calls=median_or_cap("calls_per_step", caps.max_calls_per_step, lo=1),
+            tool_output=median_or_cap("tool_output_tokens", caps.tool_output_limit),
+            llm_output=median_or_cap("llm_output_tokens", caps.max_output_tokens),
         ))
     return params, sorted(set(low_conf))
 
 
 def final_output_expected(caps: Caps, registry: Registry) -> tuple[int, bool]:
     st = registry.stats(FINAL)
-    if st is None:
+    if st is None or "llm_output_tokens" not in st.median:
         return caps.final_max_output_tokens, False
     return min(caps.final_max_output_tokens, round(st.median["llm_output_tokens"])), True
 

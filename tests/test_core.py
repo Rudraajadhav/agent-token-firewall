@@ -6,6 +6,7 @@ from pydantic import ValidationError
 
 from atf import Caps, Decision, Plan, PlanStep, Registry, TokenFirewall, call_allowed, make_plan_schema, to_plan
 from atf.calibration import conformal_k, high_estimate, min_runs_needed
+from atf.estimator import MIN_CONFIDENT_SAMPLES as MIN_CONFIDENT
 from atf.estimator import StepParams, estimate_ceiling, estimate_expected, simulate
 from atf.registry import FINAL
 from atf.simulate import ToolBehaviour, run
@@ -199,3 +200,32 @@ def test_replan_reestimates_remaining(reg):
     bigger = fw.on_replan(plan("search", "search", "search", "search"))
     assert bigger.expected_total > first.expected_total
     assert "re-planned" in bigger.reason
+
+
+# ---- per-metric fallback ---------------------------------------------------
+def test_stats_reports_missing_metrics(reg):
+    for v in (100, 200, 300):
+        reg.add_sample("seeded", "tool_output_tokens", v)
+    st = reg.stats("seeded")
+    assert st.median == {"tool_output_tokens": 200.0}
+    assert st.missing == {"llm_output_tokens", "calls_per_step"}
+    assert st.n == 3
+    assert reg.stats("never_seen") is None
+
+
+def test_missing_metrics_fall_back_to_caps_and_stay_low_confidence(reg):
+    for _ in range(20):
+        reg.add_sample("seeded", "tool_output_tokens", 100)
+    p = plan("seeded")
+    e = estimate_expected(p.steps, CAPS, reg, 50, 20)
+    c = estimate_ceiling(p.steps, CAPS, 50, 20)
+    assert "seeded" in e.low_confidence_tools          # still low confidence
+    assert e.total < c.total                           # the seeded metric is used ...
+    capped = simulate([StepParams("seeded", CAPS.max_calls_per_step, 100, CAPS.max_output_tokens)],
+                      50, 20, 0, CAPS.final_max_output_tokens)
+    assert e.total == capped.total                     # ... and the rest use their caps
+
+
+def test_complete_stats_with_enough_samples_are_confident(reg):
+    seed(reg, "full", n=MIN_CONFIDENT)
+    assert "full" not in estimate_expected(plan("full").steps, CAPS, reg, 50, 20).low_confidence_tools

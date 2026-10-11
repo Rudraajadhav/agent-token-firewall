@@ -4,7 +4,7 @@ Python middleware that predicts the token cost of a LangGraph plan-and-execute
 agent before it runs, re-checks it after every step, and never lets a run
 cross its budget.
 
-## Status: Phase 2 done (core library + LangGraph adapter on Groq)
+## Status: Phase 3 in progress (seeding and batch tooling built; data collection running)
 
 | Module | Role (design doc component) |
 |---|---|
@@ -18,12 +18,15 @@ cross its budget.
 | `atf/simulate.py` | Fake agent that obeys the cost model (tests, offline demo) |
 | `atf/langgraph_adapter.py` | LangGraph plan-and-execute agent guarded by the firewall (Groq gpt-oss-20b) |
 | `atf/demo_tools.py` | Demo tools: `web_search` (DuckDuckGo), `calculator`, sandboxed `file_reader` |
+| `atf/seeding.py` | Cold start: tool output sizes from direct tool calls (no LLM) |
+| `atf/batch.py` | Resumable batches of real runs: warm-up labels, ledger, drift check, report |
+| `atf/ratelimit.py` | Client-side pacing for the Groq free tier (TPM, RPM, daily requests) |
 
 ## Run it
 
 ```bash
 pip install -e ".[dev,langgraph]"
-pytest -q                          # 570 tests, all offline
+pytest -q                          # 591 tests, all offline
 python examples/offline_demo.py    # calibrate, normal run, runaway run
 python examples/groq_demo.py       # live runs on Groq (GROQ_API_KEY in .env)
 ```
@@ -97,6 +100,43 @@ fw.record_final(output); fw.finish("completed")
    is kept. Tests drive every call to its caps and check that the Ceiling is
    never below actual usage.
 
+## Phase 3: collecting data
+
+Once, before the first batch (no LLM; about 2 minutes because searches are paced):
+
+```bash
+.venv/bin/python scripts/seed_registry.py
+```
+
+Every day, from the project folder:
+
+```bash
+.venv/bin/python scripts/batch_runs.py
+```
+
+It runs the task suite (`tasks/suite.json`: `file_qa`, `web_fact`,
+`web_calc`, `direct`, about 45 variants each) round-robin until the suite is
+done or today's quota is used (900 requests, paced to 90% of 8,000
+tokens/min and 30 requests/min). It is safe to stop and restart: finished
+runs are skipped, and a run cut off by rate limits is retried next time.
+Each start re-measures S and the overheads (~8 requests); if they moved by
+more than 2 tokens it runs nothing and says so. Inspect, then re-run with
+`--accept-drift` to adopt the new values.
+
+Progress at any time (no API calls):
+
+```bash
+.venv/bin/python scripts/batch_runs.py --report
+```
+
+Data: `atf.db` (registry and run log), `runs/ledger.jsonl` (one line per
+run), `runs/state.json` (today's request count, measurement baseline). The
+ledger is committed, so the run history lives in Git; `atf.db` and
+`runs/state.json` are git-ignored. Commit the ledger after each day's batch. The first runs of each type are labelled
+`warmup:<type>` and stay out of that type's calibration. A type leaves
+warm-up when its tools and the final call each have 5+ samples of every
+metric (or after 15 runs).
+
 ## Known limitations
 
 **Model version.** Groq has no dated snapshot of `openai/gpt-oss-20b`, and
@@ -107,9 +147,17 @@ stale without any error: delete the file to re-measure, and re-measure
 whenever results drift.
 
 **Data gaps in the registry and run log.**
-- A step stopped by the hard cap mid-step never reaches `after_step`, so its
-  partial data (often the most expensive behaviour) is not recorded. This
-  biases Expected downward.
+- **Steps cut off by the hard cap are kept out of the registry, on purpose.**
+  Such a step never reaches `after_step`. Its partial numbers are not a
+  sample of what the step costs: it made fewer calls than it wanted and its
+  last output was never produced. Recording them would teach the registry
+  that the tool is cheaper than it is, which pulls Expected and High down
+  and weakens the very check that should catch the next runaway. Leaving
+  them out has a cost too: the expensive tail of real behaviour is missing
+  from the samples, so Expected can still run somewhat low for tools that
+  often hit the cap. The hard cap is unaffected either way. Cut-off runs
+  still appear in `runs` with outcome `stopped_hard_cap` and their real
+  spend, so how often this happens is visible.
 - A run whose planner fails twice (`planning_failed`) has no row in `runs`
   and adds no samples. Its spend appears only in the returned `RunResult`.
 - The probe calls that measure S and the overheads (about 8 calls, once per
@@ -118,6 +166,15 @@ whenever results drift.
   logged as `max_tokens`. This biases `llm_output_tokens` upward.
 - Re-planned runs and runs that changed tier add samples but no calibration
   ratios (by design), so High is calibrated only on clean runs.
+
+- A tool with only some metrics recorded (for example seeded tool outputs
+  but no real runs yet) uses its cap for the missing metrics and is marked
+  low confidence until every metric has at least 5 samples.
+
+**Daily quota.** The batch counts only its own requests. Groq's 1,000/day
+also includes anything else using the same key that day (the demo, manual
+tests). If Groq's quota runs out first, the batch gets a long `retry-after`,
+records the current run as aborted, stops, and retries it next time.
 
 **Accuracy of the bound.**
 - Token counts use tiktoken `o200k_harmony`, which is gpt-oss's tokenizer.
@@ -136,8 +193,8 @@ whenever results drift.
 
 - **Phase 2 (done):** LangGraph adapter. Assumptions 1 and 2 verified in
   `spikes/phase2_assumptions.py`; see CLAUDE.md for the Groq findings.
-- **Phase 3:** Cold start: seed the registry from direct tool calls, then
-  real runs over several days (free-tier limits). Pin model versions.
+- **Phase 3 (in progress):** seeding and batch tooling done (see above);
+  about 160 real runs over 2–4 days.
 - **Phase 4:** Streamlit dashboard: plan, three numbers, live spend, pause screen.
 - **Phase 5:** Evaluation: prediction error, runaway detection rate,
   comparison with a plain reactive cutoff.

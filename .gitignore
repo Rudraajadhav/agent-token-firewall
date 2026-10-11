@@ -6,3 +6,6 @@ atf_s_cache.json
 __pycache__/
 *.egg-info/
 .pytest_cache/
+*.seeded.json
+runs/*
+!runs/ledger.jsonl

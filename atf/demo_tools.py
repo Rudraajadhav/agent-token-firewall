@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import operator
+import time
 from pathlib import Path
 
 from langchain_core.tools import BaseTool, tool
@@ -17,6 +18,12 @@ _BIN = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
 _UNARY = {ast.UAdd: operator.pos, ast.USub: operator.neg}
 MAX_EXPONENT = 100
 MAX_FILE_BYTES = 1_000_000
+
+# DuckDuckGo throttles bursts: keep searches apart and retry once.
+SEARCH_MIN_INTERVAL = 3.0
+SEARCH_RETRY_WAIT = 10.0
+_clock, _sleep = time.monotonic, time.sleep   # patched in tests
+_last_search = [float("-inf")]
 
 
 def _eval(node: ast.AST) -> float:
@@ -50,11 +57,21 @@ def calculator(expression: str) -> str:
 @tool
 def web_search(query: str) -> str:
     """Search the web. Returns the top results as title, snippet and URL."""
-    try:
-        from ddgs import DDGS
-        results = DDGS().text(query, max_results=5)
-    except Exception as e:  # network errors, rate limits, missing package
-        return f"Search failed: {type(e).__name__}: {e}"
+    from ddgs import DDGS
+    for attempt in range(2):
+        wait = _last_search[0] + SEARCH_MIN_INTERVAL - _clock()
+        if wait > 0:
+            _sleep(wait)
+        _last_search[0] = _clock()
+        try:
+            results = DDGS().text(query, max_results=5)
+            break
+        except Exception as e:  # network errors, rate limits
+            if "No results found" in str(e):   # ddgs raises for an empty result
+                return "No results."
+            if attempt == 1:
+                return f"Search failed: {type(e).__name__}: {e}"
+            _sleep(SEARCH_RETRY_WAIT)
     if not results:
         return "No results."
     return "\n\n".join(f"{r.get('title', '')}\n{r.get('body', '')}\n{r.get('href', '')}"

@@ -1,0 +1,6 @@
+Incident 2026-09-18: checkout errors
+
+Start 14:02 UTC, resolved 14:47 UTC (45 minutes).
+Impact: about 6% of checkouts failed in the east region.
+Cause: an expired TLS certificate on the payments proxy.
+Follow-ups: Omar to automate certificate renewal; Grace to add an expiry alert.
