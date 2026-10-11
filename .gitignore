@@ -1,5 +1,6 @@
 .env
 *.db
+!atf.db
 .DS_Store
 .venv/
 atf_s_cache.json
@@ -7,5 +8,6 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 *.seeded.json
+!atf.db.seeded.json
 runs/*
 !runs/ledger.jsonl

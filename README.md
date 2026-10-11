@@ -131,8 +131,18 @@ Progress at any time (no API calls):
 
 Data: `atf.db` (registry and run log), `runs/ledger.jsonl` (one line per
 run), `runs/state.json` (today's request count, measurement baseline). The
-ledger is committed, so the run history lives in Git; `atf.db` and
-`runs/state.json` are git-ignored. Commit the ledger after each day's batch. The first runs of each type are labelled
+ledger, `atf.db` and the seeding manifest `atf.db.seeded.json` are committed,
+so the run history, registry and calibration data are shared through Git;
+`runs/state.json` stays local. Commit them after each day's batch, once it
+has finished (the database must not be written to while it is committed):
+
+```bash
+git add runs/ledger.jsonl atf.db atf.db.seeded.json && git commit -m "Batch runs $(date +%F)"
+```
+
+`atf.db` is a binary file, so Git cannot merge two versions of it. Only one
+person should run batches at a time (pull first, push after), which the
+calibration needs anyway: runs must be sequential on one registry. The first runs of each type are labelled
 `warmup:<type>` and stay out of that type's calibration. A type leaves
 warm-up when its tools and the final call each have 5+ samples of every
 metric (or after 15 runs).
