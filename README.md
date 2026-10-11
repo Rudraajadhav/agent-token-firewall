@@ -108,11 +108,15 @@ Once, before the first batch (no LLM; about 2 minutes because searches are paced
 .venv/bin/python scripts/seed_registry.py
 ```
 
-Every day, from the project folder:
+Every day, from the project folder: pull the team's latest registry, run the
+batch, then commit and push the results.
 
 ```bash
-.venv/bin/python scripts/batch_runs.py
+git pull --ff-only && .venv/bin/python scripts/batch_runs.py && git add runs/ledger.jsonl atf.db atf.db.seeded.json && git commit -m "Batch runs $(date +%F)" && git push
 ```
+
+Each step runs only if the previous one succeeded, so a failed pull or a
+stopped batch (for example a drift warning) commits nothing.
 
 It runs the task suite (`tasks/suite.json`: `file_qa`, `web_fact`,
 `web_calc`, `direct`, about 45 variants each) round-robin until the suite is
@@ -134,11 +138,8 @@ run), `runs/state.json` (today's request count, measurement baseline). The
 ledger, `atf.db` and the seeding manifest `atf.db.seeded.json` are committed,
 so the run history, registry and calibration data are shared through Git;
 `runs/state.json` stays local. Commit them after each day's batch, once it
-has finished (the database must not be written to while it is committed):
-
-```bash
-git add runs/ledger.jsonl atf.db atf.db.seeded.json && git commit -m "Batch runs $(date +%F)"
-```
+has finished (the database must not be written to while it is committed);
+the daily command above does this.
 
 `atf.db` is a binary file, so Git cannot merge two versions of it. Only one
 person should run batches at a time (pull first, push after), which the

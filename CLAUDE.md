@@ -93,9 +93,11 @@ excluded from calibration ratios: `(actual - planning) / expected_execution`.
 
 ## Phase 3 data collection
 
-- Seed once: `.venv/bin/python scripts/seed_registry.py`. Daily: `.venv/bin/python scripts/batch_runs.py`,
-  then commit `runs/ledger.jsonl`, `atf.db` and `atf.db.seeded.json` (tracked; binary db,
-  so one batch runner at a time). `runs/state.json` stays local.
+- Seed once: `.venv/bin/python scripts/seed_registry.py`. Daily (README has the one-liner):
+  `git pull --ff-only`, `.venv/bin/python scripts/batch_runs.py`, then commit and push
+  `runs/ledger.jsonl`, `atf.db` and `atf.db.seeded.json` (tracked; binary db, so one batch
+  runner at a time). `runs/state.json` stays local.
+- Remote: `origin` = github.com/Rudraajadhav/agent-token-firewall (private).
 - Runs must stay sequential (calibration leakage rule). Warm-up runs use label
   `warmup:<type>` so their ratios never enter `<type>` calibration.
 - Steps cut off by the hard cap stay out of the registry on purpose (partial data
