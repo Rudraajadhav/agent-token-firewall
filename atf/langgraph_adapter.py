@@ -33,8 +33,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import statistics
 import logging
-import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -336,6 +336,22 @@ class RunResult:
 PauseHandler = Callable[[Report], "Option | tuple[Option, int]"]
 
 
+@dataclass
+class Event:
+    """A milestone of a run, for observers such as the dashboard.
+
+    kind: plan | step_start | call | step | replan | pause | choice | finish.
+    Every event carries a snapshot of the firewall: spent, budget, tier,
+    steps (the current plan), done (finished step ids) and predicted
+    (tokens per pending step, from the latest projection).
+    """
+    kind: str
+    data: dict[str, Any]
+
+
+EventHandler = Callable[[Event], None]
+
+
 def stop_on_pause(report: Report) -> Option:
     return next(o for o in report.options if o.kind == "stop")
 
@@ -357,12 +373,13 @@ class FirewalledAgent:
                  on_pause: PauseHandler = stop_on_pause,
                  s_cache_path: str | Path | None = "atf_s_cache.json",
                  max_replans: int = 2, max_plan_attempts: int = 2, coverage: float = 0.9,
-                 sleep: Callable[[float], None] = time.sleep):
+                 sleep: Callable[[float], None] = time.sleep,
+                 on_event: EventHandler | None = None):
         if not tools:
             raise ValueError("at least one tool is required")
         self.reg, self.caps, self.llm_factory = registry, caps, llm_factory
         self.tools = {t.name: t for t in tools}
-        self.on_pause, self.s_cache_path = on_pause, s_cache_path
+        self.on_pause, self.s_cache_path, self.on_event = on_pause, s_cache_path, on_event
         self.max_replans, self.max_plan_attempts = max_replans, max_plan_attempts
         self.coverage, self.sleep = coverage, sleep
         self.plan_schema = make_plan_schema(list(self.tools))
@@ -375,14 +392,35 @@ class FirewalledAgent:
         self.S_plan = measure_system_tokens(
             lambda m: self._planner(PLANNER_PROBE_MAX_TOKENS).invoke(m)["raw"],
             self.planner_system, PLANNER_PROBE, [plan_schema], s_cache_path, sleep)
+        # The final call is sent without tool schemas: its S is measured the same
+        # way, with no tools bound.
+        self.S_final = measure_system_tokens(
+            lambda m: self.llm_factory(1).invoke(m), EXECUTOR_SYSTEM, EXECUTOR_PROBE,
+            ["no tools: final call"], s_cache_path, sleep)
         measured = measure_overheads(llm_factory, s_cache_path, sleep)
         longest_tool = max(self.tools, key=count_text)
         step_template = count_text(STEP_PROMPT.format(step_id=9999, tool=longest_tool, desc=""))
         # +2: tiktoken counts of concatenated strings can differ by a token at the joins.
         max_args = max(len(t.args) for t in tools)
+        # Bounds, for the Ceiling.
         self.overhead = Overhead(step=measured["msg"] + step_template + DESC_LIMIT + 2,
                                  call=measured["call"] + PER_EXTRA_ARG * max(0, max_args - 1),
                                  final=measured["msg"] + count_text(FINAL_PROMPT) + 1)
+        # Typical values, for Expected: the measured per-message overhead without
+        # its safety margin, the median per-call overhead, and (per step) the
+        # real size of the step's instruction message.
+        self.msg_overhead = measured["msg"] - MSG_OVERHEAD_SAFETY
+        self.typical_overhead = Overhead(
+            step=0, call=max(0, round(statistics.median(measured["samples"]))),
+            final=self.msg_overhead + count_text(FINAL_PROMPT))
+
+    def step_message(self, step: PlanStep) -> str:
+        """The instruction message the executor sends at the start of a step."""
+        return STEP_PROMPT.format(step_id=step.step_id, tool=step.tool,
+                                  desc=cut(step.input_description, DESC_LIMIT))
+
+    def typical_step_overhead(self, step: PlanStep) -> int:
+        return self.msg_overhead + count_text(self.step_message(step))
 
     # model builders (max_tokens is set per call from the current caps)
     def _executor_llm(self, max_tokens: int):
@@ -405,7 +443,10 @@ class _Run:
         self.Q = count_text(task)
         self.fw = TokenFirewall(agent.reg, agent.caps, budget, task_type,
                                 system_tokens=agent.S_exec, task_tokens=self.Q,
-                                coverage=agent.coverage, overhead=agent.overhead)
+                                coverage=agent.coverage, overhead=agent.overhead,
+                                typical_overhead=agent.typical_overhead,
+                                step_overhead_fn=agent.typical_step_overhead,
+                                final_system_tokens=agent.S_final)
         self.msgs: list[BaseMessage] = [SystemMessage(EXECUTOR_SYSTEM), HumanMessage(task)]
         self.counter = InputCounter(agent.S_exec + self.Q, seen=2)
         self.calls: list[CallRecord] = []
@@ -417,6 +458,19 @@ class _Run:
         self.replan_requested = False
         self.answer: str | None = None
         self.step_results: list[str] = []
+
+    def _emit(self, kind: str, **data: Any) -> None:
+        """Notify the observer. An observer error never affects the run."""
+        if self.a.on_event is None:
+            return
+        fw = self.fw
+        data.update(run_id=fw.run_id, spent=fw.spent, budget=fw.budget, tier=fw.tier,
+                    steps=[s.model_copy() for s in fw.steps], done=sorted(fw.done),
+                    predicted=dict(fw._predicted_step))
+        try:
+            self.a.on_event(Event(kind, data))
+        except Exception:
+            log.exception("on_event handler failed; the run continues")
 
     # ---- one guarded LLM call ------------------------------------------------
     def _call(self, kind: str, step_id: int | None, est: int, max_out: int,
@@ -430,11 +484,16 @@ class _Run:
         except (HardCapReached, RateLimitExhausted):
             raise
         except Exception as e:
-            # The provider may have generated tokens without reporting usage.
+            # The provider may have generated tokens without reporting usage:
+            # charge the worst case, and log it apart from the registry samples.
             self.fw.record_call(est, max_out)
+            tool = next((s.tool for s in self.fw.steps if s.step_id == step_id), None)
+            self.a.reg.log_rejected_call(self.fw.run_id, step_id, kind, tool, est, max_out,
+                                         f"{type(e).__name__}: {str(e)[:300]}")
             self.calls.append(CallRecord(kind, step_id, est, max_out, None, None,
                                          error=f"{type(e).__name__}: {str(e)[:200]}"))
             log.warning("call rejected, charged worst case %d: %s", est + max_out, e)
+            self._emit("call", call=self.calls[-1])
             return None
         msg = get_msg(result)
         real_in, out = _usage(msg)
@@ -444,6 +503,7 @@ class _Run:
                                      reasoning=_reasoning(msg)))
         if real_in > est:
             log.warning("input estimate %d below real %d: margin too small", est, real_in)
+        self._emit("call", call=self.calls[-1])
         return result
 
     # ---- planning ----------------------------------------------------------
@@ -469,6 +529,7 @@ class _Run:
         self.plan = plan
         self.report = self.first_report = self.fw.on_plan(plan)
         self.reports.append(self.report)
+        self._emit("plan", plan=plan, report=self.report)
         return {}
 
     def node_replan(self, state: _State) -> _State:
@@ -489,15 +550,18 @@ class _Run:
         self.plan = plan
         self.report = self.fw.on_replan(plan)
         self.reports.append(self.report)
+        self._emit("replan", plan=plan, report=self.report)
         return {}
 
     # ---- decision gate -----------------------------------------------------
     def node_gate(self, state: _State) -> _State:
         while self.report.decision is Decision.PAUSE:
+            self._emit("pause", report=self.report)
             choice = self.a.on_pause(self.report)
             option, new_budget = choice if isinstance(choice, tuple) else (choice, None)
             self.report = self.fw.choose(option, new_budget)
             self.reports.append(self.report)
+            self._emit("choice", option=option, new_budget=new_budget, report=self.report)
         if self.report.decision is Decision.STOP:
             hard = "Hard cap" in self.report.reason
             return {"outcome": "stopped_hard_cap" if hard else "stopped"}
@@ -531,10 +595,10 @@ class _Run:
 
     def node_execute(self, state: _State) -> _State:
         step = self.fw._pending()[0]
+        self._emit("step_start", step_id=step.step_id)
         # The description is cut so the step message stays within h_step.
-        self.msgs.append(HumanMessage(STEP_PROMPT.format(
-            step_id=step.step_id, tool=step.tool, desc=cut(step.input_description, DESC_LIMIT))))
-        total, outs, raw_tool, last_text = 0, [], 0, ""
+        self.msgs.append(HumanMessage(self.a.step_message(step)))
+        total, outs, raw_tool, last_text, rejected = 0, [], 0, "", 0
         try:
             for _ in range(self.fw.caps.max_calls_per_step):
                 max_out = self.fw.caps.max_output_tokens
@@ -542,9 +606,9 @@ class _Run:
                 model, sent = self.a._executor_llm(max_out), list(self.msgs)
                 msg = self._call("step", step.step_id, est, max_out,
                                  lambda: model.invoke(sent), lambda m: m)
-                if msg is None:            # rejected: charged, uses one call slot
-                    total += est + max_out
-                    outs.append(max_out)
+                if msg is None:            # rejected: charged, uses one call slot,
+                    total += est + max_out  # but its output is unknown: no output sample
+                    rejected += 1
                     continue
                 real_in, out = _usage(msg)
                 total += real_in + out
@@ -571,8 +635,10 @@ class _Run:
         self.replan_requested = last_text.strip().upper().startswith(REPLAN_MARKER)
         self.report = self.fw.after_step(StepObservation(
             step_id=step.step_id, total_tokens=total, llm_output_tokens=outs,
-            raw_tool_output_tokens=raw_tool, context_tokens=max(0, context)))
+            raw_tool_output_tokens=raw_tool, context_tokens=max(0, context),
+            rejected_calls=rejected))
         self.reports.append(self.report)
+        self._emit("step", observation=self.fw.observations[-1], report=self.report)
         return {}
 
     def route_execute(self, state: _State) -> str:
@@ -631,5 +697,6 @@ class _Run:
         outcome = final.get("outcome", "stopped")
         if self.first_report is not None:      # on_plan ran, so the run is logged
             self.fw.finish(outcome)
+        self._emit("finish", outcome=outcome, answer=self.answer)
         return RunResult(outcome, self.answer, self.fw.spent, self.fw.budget, self.plan,
                          self.first_report, self.calls, self.reports, self.fw)

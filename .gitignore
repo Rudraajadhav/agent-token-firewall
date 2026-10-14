@@ -1,6 +1,7 @@
 .env
 *.db
 !atf.db
+!atf_demo.db
 .DS_Store
 .venv/
 atf_s_cache.json

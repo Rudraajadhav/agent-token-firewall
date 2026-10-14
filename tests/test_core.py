@@ -112,6 +112,48 @@ def test_high_is_clamped_and_falls_back():
     assert high_estimate(1000, 5000, None) == (5000, True)
 
 
+def test_high_is_never_below_expected():
+    assert high_estimate(1000, 5000, 0.8) == (1000, False)      # k < 1: floored at Expected
+    assert high_estimate(1000, 5000, 1.25) == (1250, False)     # k > 1: unchanged
+    rng = random.Random(0)
+    for _ in range(2000):
+        ceiling = rng.randint(1, 10**6)
+        expected = rng.randint(0, ceiling)
+        k = rng.choice([None, rng.uniform(0.01, 5.0)])
+        high, _ = high_estimate(expected, ceiling, k)
+        assert expected <= high <= ceiling
+
+
+def test_firewall_reports_expected_le_high_le_ceiling_with_small_k(reg):
+    seed(reg, "search")
+    for _ in range(10):
+        reg.add_ratio("t", "total", 0.6)          # runs came in well under Expected
+        reg.add_ratio("t", "remaining", 0.6)
+    fw = TokenFirewall(reg, CAPS, budget=10**6, task_type="t", system_tokens=100, task_tokens=20)
+    r = fw.on_plan(plan("search", "search"))
+    assert not r.high_is_fallback
+    assert r.high_total == r.expected_total                    # floored, not 0.6 x Expected
+    assert r.expected_total <= r.high_total <= r.ceiling_total
+
+
+def test_floor_never_lowers_coverage():
+    """High with the floor is >= High without it, so every run covered before
+    is still covered: coverage can only go up."""
+    rng = random.Random(1)
+    hits_old = hits_new = 0
+    for _ in range(3000):
+        cal = [rng.lognormvariate(-0.3, 0.3) for _ in range(30)]   # mostly under Expected
+        k = conformal_k(cal)
+        expected, ceiling = 1000, 10**6
+        actual = expected * rng.lognormvariate(-0.3, 0.3)
+        old = min(ceiling, math.ceil(k * expected))
+        new, _ = high_estimate(expected, ceiling, k)
+        assert new >= old
+        hits_old += actual <= old
+        hits_new += actual <= new
+    assert hits_new >= hits_old and hits_new / 3000 >= 0.88
+
+
 # ---- hard cap --------------------------------------------------------------
 def test_call_allowed_includes_input_tokens():
     # The doc's "budget - max_tokens" rule would allow this call and overshoot
@@ -221,7 +263,8 @@ def test_missing_metrics_fall_back_to_caps_and_stay_low_confidence(reg):
     c = estimate_ceiling(p.steps, CAPS, 50, 20)
     assert "seeded" in e.low_confidence_tools          # still low confidence
     assert e.total < c.total                           # the seeded metric is used ...
-    capped = simulate([StepParams("seeded", CAPS.max_calls_per_step, 100, CAPS.max_output_tokens)],
+    capped = simulate([StepParams("seeded", CAPS.max_calls_per_step, 100, CAPS.max_output_tokens,
+                                  tool_calls=CAPS.max_calls_per_step - 1)],
                       50, 20, 0, CAPS.final_max_output_tokens)
     assert e.total == capped.total                     # ... and the rest use their caps
 
@@ -229,3 +272,56 @@ def test_missing_metrics_fall_back_to_caps_and_stay_low_confidence(reg):
 def test_complete_stats_with_enough_samples_are_confident(reg):
     seed(reg, "full", n=MIN_CONFIDENT)
     assert "full" not in estimate_expected(plan("full").steps, CAPS, reg, 50, 20).low_confidence_tools
+
+
+# ---- "possible retry" wording ----------------------------------------------
+from atf import StepObservation  # noqa: E402
+
+
+def overrun_reason(reg, tool, calls):
+    """Run one step that overruns its prediction with `calls` LLM calls."""
+    fw = TokenFirewall(reg, CAPS, budget=10**7, task_type="t", system_tokens=100, task_tokens=20)
+    fw.on_plan(plan(tool))
+    predicted = fw._predicted_step[1]
+    obs = StepObservation(step_id=1, total_tokens=predicted * 3, llm_output_tokens=[50] * calls,
+                          raw_tool_output_tokens=100, context_tokens=500)
+    return fw.after_step(obs).reason
+
+
+def test_retry_flagged_only_above_the_registry_median(reg):
+    seed(reg, "search", calls=2)                     # this tool usually takes 2 calls
+    assert "retry" not in overrun_reason(reg, "search", calls=2)
+    assert "used" in overrun_reason(reg, "search", calls=2)            # still explains the overrun
+    assert "(3 LLM calls vs usually 2, possible retry)" in overrun_reason(reg, "search", calls=3)
+
+
+def test_retry_not_flagged_without_data(reg):
+    assert "retry" not in overrun_reason(reg, "never_seen", calls=3)
+    for _ in range(10):                              # tool outputs seeded, no call counts yet
+        reg.add_sample("seeded", "tool_output_tokens", 100)
+    assert "retry" not in overrun_reason(reg, "seeded", calls=3)
+
+
+def test_retry_uses_a_fractional_median(reg):
+    for calls in (1, 2):                             # median 1.5
+        seed(reg, "mixed", calls=calls, n=5)
+    assert "retry" not in overrun_reason(reg, "mixed", calls=1)
+    assert "(2 LLM calls vs usually 1.5, possible retry)" in overrun_reason(reg, "mixed", calls=2)
+
+
+def test_rejected_calls_count_as_attempts_but_add_no_output_samples(reg):
+    from atf import StepObservation
+    obs = StepObservation(step_id=1, total_tokens=900, llm_output_tokens=[40],
+                          raw_tool_output_tokens=100, context_tokens=200, rejected_calls=2)
+    assert obs.calls == 3
+    fw = TokenFirewall(reg, CAPS, budget=10**6, task_type="t", system_tokens=100, task_tokens=20)
+    fw.on_plan(plan("search"))
+    fw.record_call(800, 100)                           # the step's charged spend
+    fw.after_step(obs)
+    fw.finish("completed")
+    assert reg._recent("search", "llm_output_tokens") == [40]
+    assert reg._recent("search", "calls_per_step") == [3]
+    with pytest.raises(ValueError):                    # rejected calls still use call slots
+        fw2 = TokenFirewall(reg, CAPS, 10**6, "t", 100, 20)
+        fw2.on_plan(plan("search"))
+        fw2.after_step(StepObservation(1, 900, [40, 40], 100, 200, rejected_calls=2))

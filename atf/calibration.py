@@ -3,7 +3,7 @@
 For calibration runs i: r_i = actual_i / expected_i, where expected_i must
 come from a registry built WITHOUT run i (otherwise the ratios are too
 optimistic). With n ratios and coverage q, k is the ceil((n+1)q)-th
-smallest ratio, and High = k * Expected.
+smallest ratio, and High = min(Ceiling, max(Expected, k * Expected)).
 
 Claim: about q of new runs finish at or under High, provided they
 resemble the calibration runs. Needs n >= 9 for q = 0.9; with less data
@@ -34,9 +34,14 @@ def min_runs_needed(q: float = 0.9) -> int:
 def high_estimate(expected: int, ceiling: int, k: float | None) -> tuple[int, bool]:
     """Return (high, is_fallback).
 
-    High is clamped to the Ceiling: the actual cost can never exceed the
-    Ceiling, so clamping never reduces coverage.
+    High = min(Ceiling, max(Expected, k * Expected)).
+    - Never below Expected: when the calibration runs mostly came in under
+      their Expected (k < 1), High would otherwise be shown below Expected.
+      Raising High can only add coverage, so the ~q claim still holds.
+    - Never above the Ceiling: the actual cost can never exceed the Ceiling,
+      so clamping never reduces coverage.
+    Expected <= Ceiling by construction, so Expected <= High <= Ceiling.
     """
     if k is None:
         return ceiling, True
-    return min(ceiling, math.ceil(k * expected)), False
+    return min(ceiling, max(expected, math.ceil(k * expected))), False

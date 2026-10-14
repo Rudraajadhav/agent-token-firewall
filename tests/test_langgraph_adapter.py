@@ -372,3 +372,67 @@ def test_web_searches_are_spaced(monkeypatch):
     web_search.invoke({"query": "a"})
     web_search.invoke({"query": "b"})
     assert sleeps == [3.0]
+
+
+def test_adapter_measures_final_system_size_and_typical_step_overhead(reg, tmp_path):
+    from atf.langgraph_adapter import EXECUTOR_SYSTEM
+    from atf.plan import PlanStep
+    agent, _, _ = make(reg, tmp_path, [])
+    schemas = sum(count_text(json.dumps(convert_to_openai_tool(t))) for t in (small, big))
+    assert agent.S_exec - agent.S_final == schemas            # the final call has no tool schemas
+    assert agent.S_final == FIXED + 2 * PER_MESSAGE + count_text(EXECUTOR_SYSTEM)
+    step = PlanStep(step_id=1, tool="small", input_description="look up the answer")
+    typical = agent.typical_step_overhead(step)
+    assert typical == PER_MESSAGE + count_text(agent.step_message(step))   # exact in the fake
+    assert typical < agent.overhead.step                       # the bound allows 64-token descriptions
+    assert agent.typical_overhead.call <= agent.overhead.call
+
+
+def test_expected_is_close_to_actual_for_a_typical_run(reg, tmp_path):
+    """With the fix, a run that behaves like its history lands near Expected
+    (it was ~0.6-0.75 of Expected before)."""
+    keep_going = lambda rep: next(o for o in rep.options if o.kind == "continue")
+    script_one = [("plan", [("small", "look up a", True), ("small", "look up b", True)]),
+                  ("tool", "small", {"query": "a"}, 30), ("text", "found a", 10),
+                  ("tool", "small", {"query": "b"}, 30), ("text", "found b", 10),
+                  ("text", "The answer.", 50)]
+    ratios = []
+    for _ in range(4):
+        agent, p, _ = make(reg, tmp_path, list(script_one), on_pause=keep_going)
+        r = agent.run("Find a and b.", budget=50_000, task_type="t")
+        fw = r.firewall
+        ratios.append((r.spent - fw.planning_spent) / (r.first_report.expected_total - fw.planning_spent))
+    # Residual gap: Expected adds a reply's reasoning tokens to the context, but
+    # reasoning is never re-sent. This script's replies are ~70% reasoning, far
+    # more than real gpt-oss at low effort, so it is the harsh case.
+    assert 0.85 <= ratios[-1] <= 1.1, ratios
+
+
+def test_rejected_call_is_charged_but_never_a_registry_sample(reg, tmp_path):
+    script = [("plan", [("small", "look", True)]), FakeBadRequest("tool_use_failed"),
+              ("text", "ok", 10), FakeBadRequest("tool_use_failed"), ("text", "Answer.", 10)]
+    agent, p, _ = make(reg, tmp_path, script)
+    r = agent.run("Look.", budget=50_000, task_type="t")
+    assert r.outcome == "completed"
+    rejected = [c for c in r.calls if c.error]
+    assert [c.kind for c in rejected] == ["step", "final"]
+    # the budget still sees the worst case ...
+    assert r.spent == real_spent(p) + sum(c.est_input + c.max_output for c in rejected)
+    # ... the registry never does
+    outputs = reg._recent("small", "llm_output_tokens")
+    assert CAPS.max_output_tokens not in outputs and len(outputs) == 1
+    assert reg._recent("small", "calls_per_step") == [2]         # attempts, incl. the rejected one
+    assert reg._recent("__final__", "llm_output_tokens") == [r.calls[-1].output]
+    # ... and both rejections are logged separately
+    logged = reg.rejected_calls(r.firewall.run_id)
+    assert [(x["kind"], x["tool"], x["max_output_tokens"]) for x in logged] == \
+        [("step", "small", CAPS.max_output_tokens), ("final", None, CAPS.final_max_output_tokens)]
+    assert all("tool_use_failed" in x["error"] for x in logged)
+
+
+def test_rejected_planner_call_is_logged(reg, tmp_path):
+    script = [FakeBadRequest("tool_use_failed"), ("plan", []), ("text", "A.", 10)]
+    agent, p, _ = make(reg, tmp_path, script)
+    r = agent.run("Do it.", budget=50_000, task_type="t")
+    assert r.outcome == "completed"
+    assert [x["kind"] for x in reg.rejected_calls(r.firewall.run_id)] == ["plan"]

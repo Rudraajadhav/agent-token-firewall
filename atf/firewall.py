@@ -20,10 +20,10 @@ No LLM is used anywhere in here: it is arithmetic on registry numbers.
 """
 from __future__ import annotations
 
-import math
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import Callable
 
 from .calibration import conformal_k, high_estimate
 from .config import Caps, call_allowed
@@ -48,13 +48,17 @@ class StepObservation:
     step_id: int
     total_tokens: int               # input + output over all calls in the step (already
                                     # added to spent via record_call)
-    llm_output_tokens: list[int]    # one entry per LLM call in the step
+    llm_output_tokens: list[int]    # one entry per answered LLM call in the step
     raw_tool_output_tokens: int     # before truncation (stored in the registry)
     context_tokens: int             # exact C after the step (truncated outputs included)
+    rejected_calls: int = 0         # calls the provider rejected: charged at worst case in
+                                    # total_tokens, but their output is unknown, so it is
+                                    # never recorded as an llm_output sample
 
     @property
     def calls(self) -> int:
-        return len(self.llm_output_tokens)
+        """Call attempts, rejected ones included (each used a call slot)."""
+        return len(self.llm_output_tokens) + self.rejected_calls
 
 
 @dataclass(frozen=True)
@@ -83,9 +87,23 @@ class Report:
 class TokenFirewall:
     def __init__(self, registry: Registry, caps: Caps, budget: int, task_type: str,
                  system_tokens: int, task_tokens: int, coverage: float = 0.9,
-                 run_id: str | None = None, overhead: Overhead = NO_OVERHEAD):
+                 run_id: str | None = None, overhead: Overhead = NO_OVERHEAD,
+                 typical_overhead: Overhead | None = None,
+                 step_overhead_fn: Callable[[PlanStep], int] | None = None,
+                 final_system_tokens: int | None = None):
+        """overhead: the bounds (Ceiling). typical_overhead / step_overhead_fn:
+        the typical values (Expected), clamped to the bounds so Expected <=
+        Ceiling. final_system_tokens: S of the final call, which is sent
+        without tool schemas (default: system_tokens)."""
         self.reg, self.base_caps, self.budget = registry, caps, budget
         self.overhead = overhead
+        t = typical_overhead or overhead
+        self.typical_overhead = Overhead(step=min(t.step, overhead.step),
+                                         call=min(t.call, overhead.call),
+                                         final=min(t.final, overhead.final))
+        self._step_overhead_fn = None if step_overhead_fn is None else \
+            (lambda s: min(overhead.step, max(0, step_overhead_fn(s))))
+        self.S_final = system_tokens if final_system_tokens is None else final_system_tokens
         self.task_type, self.S, self.Q, self.q = task_type, system_tokens, task_tokens, coverage
         self.run_id = run_id or uuid.uuid4().hex[:12]
         self.spent = 0
@@ -111,8 +129,10 @@ class TokenFirewall:
 
     def _project(self, reason: str = "", user_continues: bool = False) -> Report:
         pending = self._pending()
-        exp = estimate_expected(pending, self.caps, self.reg, self.S, self.Q, self.C, self.overhead)
-        ceil = estimate_ceiling(pending, self.caps, self.S, self.Q, self.C, self.overhead)
+        exp = estimate_expected(pending, self.caps, self.reg, self.S, self.Q, self.C,
+                                self.typical_overhead, self.S_final, self._step_overhead_fn)
+        ceil = estimate_ceiling(pending, self.caps, self.S, self.Q, self.C, self.overhead,
+                                self.S_final)
         kind = "total" if not self._started else "remaining"
         k = conformal_k(self.reg.ratios(self.task_type, kind), self.q)
         high_rem, fallback = high_estimate(exp.total, ceil.total, k)
@@ -129,8 +149,8 @@ class TokenFirewall:
         self._last_expected_remaining = exp.total
 
         # Decision rule (design doc section 8).
-        next_input = self.S + self.Q + self.C + (
-            self.overhead.step if pending else self.overhead.final)
+        next_input = (self.S + self.Q + self.C + self.overhead.step if pending
+                      else self.S_final + self.Q + self.C + self.overhead.final)
         next_max_out = self.caps.max_output_tokens if pending else self.caps.final_max_output_tokens
         if not call_allowed(self.spent, next_input, next_max_out, self.budget):
             report.decision = Decision.STOP
@@ -143,7 +163,8 @@ class TokenFirewall:
         return report
 
     def _options(self, report: Report) -> list[Option]:
-        self._tiers = build_tiers(self._pending(), self.caps, self.S, self.Q, self.C, self.overhead)
+        self._tiers = build_tiers(self._pending(), self.caps, self.S, self.Q, self.C, self.overhead,
+                                  self.S_final)
         opts = [Option("continue", "Continue as planned (the hard cap still applies)",
                        worst_case_total=report.ceiling_total)]
         for t in self._tiers[1:]:
@@ -201,22 +222,34 @@ class TokenFirewall:
         self.done.add(obs.step_id)
         self.observations.append(obs)
 
+        tool = next((s.tool for s in self.steps if s.step_id == obs.step_id), "?")
         reason = ""
         if predicted and obs.total_tokens > 1.5 * predicted:
-            reason = (f"Step {obs.step_id} used {obs.total_tokens} tokens "
-                      f"vs {predicted} expected")
-            if obs.calls > 1:
-                reason += f" ({obs.calls} LLM calls, possible retry)"
+            reason = (f"Step {obs.step_id} used {obs.total_tokens:,} tokens "
+                      f"vs {predicted:,} expected")
+            usual = self._usual_calls(tool)
+            if usual is not None and obs.calls > usual:
+                reason += f" ({obs.calls} LLM calls vs usually {usual:g}, possible retry)"
             if obs.raw_tool_output_tokens > self.caps.tool_output_limit:
-                reason += f" (tool output {obs.raw_tool_output_tokens} tokens, truncated)"
+                reason += f" (tool output {obs.raw_tool_output_tokens:,} tokens, truncated)"
             reason += "."
         report = self._project(reason)
         if self._pending():
             self._checkpoints.append((self.spent, self._last_expected_remaining))
-        tool = next((s.tool for s in self.steps if s.step_id == obs.step_id), "?")
         self.reg.log_step(self.run_id, obs.step_id, tool, self.tier, predicted,
                           obs.total_tokens, self.spent, report.high_total, report.decision.value)
         return report
+
+    def _usual_calls(self, tool: str) -> float | None:
+        """Registry median of LLM calls per step for `tool`, or None with no
+        data. A step is only called a possible retry when it made more calls
+        than this: a normal step can need several (a tool call, then a
+        summary). The registry holds earlier runs only, so this run's own
+        steps never shift the median it is compared with."""
+        st = self.reg.stats(tool)
+        if st is None:
+            return None
+        return st.median.get("calls_per_step")
 
     def on_replan(self, plan: Plan) -> Report:
         """New plan mid-run: re-estimate the remaining cost from the real context."""

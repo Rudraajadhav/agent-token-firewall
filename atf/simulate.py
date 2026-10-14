@@ -59,7 +59,7 @@ def run(fw: TokenFirewall, plan: Plan, behaviour: dict[str, ToolBehaviour],
             fw.finish("stopped_hard_cap")
             return "stopped_hard_cap"
         report = fw.after_step(StepObservation(step.step_id, total, outs, raw_tool, C))
-    inp = fw.S + fw.Q + fw.C + fw.overhead.final
+    inp = fw.S_final + fw.Q + fw.C + fw.overhead.final
     try:
         fw.check_call(inp, final=True)
     except HardCapReached:

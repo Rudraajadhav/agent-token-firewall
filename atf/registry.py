@@ -43,6 +43,21 @@ CREATE TABLE IF NOT EXISTS runs (
     started_at REAL NOT NULL, finished_at REAL
 );
 
+-- Calls the provider rejected (e.g. a malformed tool call). They are charged
+-- at their worst case (input + max_tokens) for the budget, but kept out of
+-- `samples`: a worst-case charge is not an observed output size.
+CREATE TABLE IF NOT EXISTS rejected_calls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    step_id INTEGER,
+    kind TEXT NOT NULL,
+    tool TEXT,
+    input_tokens INTEGER NOT NULL,
+    max_output_tokens INTEGER NOT NULL,
+    error TEXT,
+    created_at REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS step_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id TEXT NOT NULL REFERENCES runs(run_id),
@@ -165,6 +180,22 @@ class Registry:
              decision, time.time()),
         )
         self.conn.commit()
+
+    def log_rejected_call(self, run_id: str, step_id: int | None, kind: str, tool: str | None,
+                          input_tokens: int, max_output_tokens: int, error: str | None) -> None:
+        self.conn.execute(
+            "INSERT INTO rejected_calls (run_id, step_id, kind, tool, input_tokens, "
+            "max_output_tokens, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (run_id, step_id, kind, tool, input_tokens, max_output_tokens, error, time.time()),
+        )
+        self.conn.commit()
+
+    def rejected_calls(self, run_id: str | None = None) -> list[dict]:
+        cols = ["run_id", "step_id", "kind", "tool", "input_tokens", "max_output_tokens", "error"]
+        sql = f"SELECT {', '.join(cols)} FROM rejected_calls"
+        rows = self.conn.execute(sql + " WHERE run_id = ? ORDER BY id" if run_id else sql + " ORDER BY id",
+                                 (run_id,) if run_id else ()).fetchall()
+        return [dict(zip(cols, r)) for r in rows]
 
     def finish_run(self, run_id: str, actual: int, outcome: str) -> None:
         self.conn.execute(

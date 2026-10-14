@@ -36,11 +36,11 @@ class Tier:
 
 
 def build_tiers(remaining: list[PlanStep], caps: Caps, S: int, Q: int, C: int,
-                overhead: Overhead = NO_OVERHEAD) -> list[Tier]:
+                overhead: Overhead = NO_OVERHEAD, S_final: int | None = None) -> list[Tier]:
     tight = caps.tightened(TIGHT_FACTOR)
     required = [s for s in remaining if s.required]
     specs = [(0, remaining, caps), (1, remaining, tight), (2, required, tight), (3, [], tight)]
-    tiers = [Tier(i, NAMES[i], steps, c, estimate_ceiling(steps, c, S, Q, C, overhead).total)
+    tiers = [Tier(i, NAMES[i], steps, c, estimate_ceiling(steps, c, S, Q, C, overhead, S_final).total)
              for i, steps, c in specs]
     for a, b in zip(tiers, tiers[1:]):
         assert b.ceiling_remaining <= a.ceiling_remaining, "tier ladder must be monotone"
