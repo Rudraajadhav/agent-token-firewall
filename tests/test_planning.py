@@ -2,6 +2,7 @@
 import random
 
 import pytest
+from pydantic import ValidationError
 
 from atf import Caps, HardCapReached, Plan, PlanStep, Registry, TokenFirewall, make_plan_schema, to_plan
 from atf.estimator import estimate_ceiling
@@ -43,7 +44,7 @@ def test_empty_plan_is_valid():
 def test_schema_accepts_empty_steps_but_requires_the_field():
     Schema = make_plan_schema(["search"])
     assert to_plan(Schema.model_validate({"steps": []})).steps == []
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError):
         Schema.model_validate({})
 
 

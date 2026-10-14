@@ -9,7 +9,7 @@ import random
 import tempfile
 from pathlib import Path
 
-from atf import Caps, Decision, Plan, PlanStep, Registry, TokenFirewall
+from atf import Caps, Plan, PlanStep, Registry, TokenFirewall
 from atf.simulate import ToolBehaviour, run
 
 CAPS = Caps(max_output_tokens=300, max_calls_per_step=3, tool_output_limit=800,

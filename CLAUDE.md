@@ -52,11 +52,16 @@ The Ceiling is a true bound only if the executor enforces every cap:
 
 ## Design decisions (see README)
 
-Hard cap includes the input; High is clamped to Ceiling; calibration samples
+Hard cap: before every LLM call (planner and final included) allow it only if
+`spent + input + max output <= budget`. Hard cap includes the input; High = min(Ceiling, max(Expected, k × Expected)); calibration samples
 are added only after a run finishes and only from clean runs; every plan ends
 with a final-answer call; the registry stores raw (untruncated) tool outputs;
 an empty plan means "answer directly"; planning spend is inside the budget but
-excluded from calibration ratios: `(actual - planning) / expected_execution`.
+excluded from calibration ratios: `(actual - planning) / expected_execution`;
+a step is called a "possible retry" only when it made more LLM calls than the
+registry median for its tool (no data: never); Expected uses typical overheads, tool
+output only on the calls that use a tool, and S_final (no tool schemas) for the final
+call, while the Ceiling keeps the bounds; rejected calls never become registry samples.
 
 ## Groq facts (from `spikes/phase2_assumptions.py`)
 
@@ -87,7 +92,7 @@ excluded from calibration ratios: `(actual - planning) / expected_execution`.
 
 ```bash
 .venv/bin/pip install -e ".[dev,langgraph]"
-.venv/bin/pytest -q                       # 591 tests, must stay green
+.venv/bin/pytest -q                       # 1081 tests, must stay green
 .venv/bin/python examples/offline_demo.py
 ```
 
@@ -104,7 +109,22 @@ excluded from calibration ratios: `(actual - planning) / expected_execution`.
   would make tools look cheaper). See README, Known limitations.
 - `web_search` treats ddgs's "No results found" exception as the output "No results."
 
+## Known limitations (details in README)
+
+Model version can't be pinned beyond the id; cut-off steps stay out of the registry;
+Expected uses typical values and the Ceiling the bounds (fixed 2026-10-14; a small
+reasoning-token bias remains); rejected calls are charged at worst case but logged in
+`rejected_calls`, never sampled; `atf_demo.db` is committed for the demo.
+
+## Dashboard rules
+
+- Never open `atf.db` or `atf_demo.db` for writing: use `atf.dashboard.data.snapshot` and
+  `open_session_registry` (which refuses the originals).
+- Offline mode is always labelled "Simulated scenario"; rows it adds are recorded in the
+  session copy's `dashboard_synthetic` table and shown as synthetic.
+- Streamlit reloads only `app.py` on save; restart the server after editing `atf/`.
+
 ## Phases
 
-1 core (done) · 2 LangGraph adapter with Groq (done) · 3 cold start (tooling done, collecting) /
-real runs · 4 Streamlit dashboard · 5 evaluation.
+1 core (done) · 2 LangGraph adapter with Groq (done) · 3 cold start (tooling done, collecting) ·
+4 dashboard (done: `.venv/bin/streamlit run dashboard/app.py`) · 5 evaluation.

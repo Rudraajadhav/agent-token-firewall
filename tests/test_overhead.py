@@ -4,7 +4,7 @@ import random
 import pytest
 
 from atf import Caps, Overhead, Plan, PlanStep, Registry, TokenFirewall
-from atf.estimator import StepParams, estimate_ceiling, simulate
+from atf.estimator import StepParams, simulate
 from atf.simulate import ToolBehaviour, run
 from atf.tiers import build_tiers
 
@@ -72,8 +72,13 @@ def test_ceiling_is_never_below_actual_usage(tmp_path, seed_):
     rng = random.Random(seed_)
     reg = Registry(tmp_path / f"{seed_}.db")
     oh = Overhead(step=rng.randint(0, 80), call=rng.randint(0, 40), final=rng.randint(0, 60))
-    fw = TokenFirewall(reg, CAPS, 10**7, "t", system_tokens=rng.randint(50, 500),
-                       task_tokens=rng.randint(5, 100), overhead=oh)
+    S = rng.randint(50, 500)
+    fw = TokenFirewall(reg, CAPS, 10**7, "t", system_tokens=S,
+                       task_tokens=rng.randint(5, 100), overhead=oh,
+                       typical_overhead=Overhead(step=rng.randint(0, 100), call=rng.randint(0, 50),
+                                                 final=rng.randint(0, 80)),
+                       step_overhead_fn=lambda s: rng.randint(0, 120),
+                       final_system_tokens=rng.randint(10, S))
     planning = rng.randint(0, 2000)
     if planning:
         fw.check_call(planning // 2, plan=True)
@@ -89,4 +94,52 @@ def test_ceiling_is_never_below_actual_usage(tmp_path, seed_):
     assert outcome == "completed"
     assert fw.tier == 0 and not fw.replanned
     assert first[0].ceiling_total >= fw.spent
+    reg.close()
+
+
+# ---- Expected uses typical values (the Expected-bias fix) -------------------
+def test_expected_adds_tool_output_only_on_calls_that_use_a_tool():
+    # 3 calls, t=100, o=10, S+Q=15, no overhead: tool output after calls 1-2 only.
+    # c1: 15+10=25, C=110 ; c2: 15+110+10=135, C=220 ; c3: 15+220+10=245, C=230 ; final 15+230+0
+    every = simulate([StepParams("a", 3, 100, 10)], 10, 5, 0, 0)
+    typical = simulate([StepParams("a", 3, 100, 10, tool_calls=2)], 10, 5, 0, 0)
+    assert typical.per_step == [25 + 135 + 245] and typical.final_call == 245
+    assert every.total - typical.total == 100       # one fewer tool output, re-sent in the final call
+
+
+def test_final_call_uses_its_own_system_size():
+    a = simulate([], 300, 20, 0, 50)
+    b = simulate([], 300, 20, 0, 50, S_final=120)
+    assert a.total - b.total == 180
+
+
+def test_expected_uses_typical_overheads_and_ceiling_the_bounds(tmp_path):
+    reg = Registry(tmp_path / "r.db")
+    for _ in range(10):
+        reg.add_sample("a", "calls_per_step", 2)
+        reg.add_sample("a", "tool_output_tokens", 200)
+        reg.add_sample("a", "llm_output_tokens", 40)
+        reg.add_sample("__final__", "llm_output_tokens", 60)
+    bound = Overhead(step=90, call=9, final=30)
+    old = TokenFirewall(reg, CAPS, 10**6, "t", 300, 20, overhead=bound).on_plan(plan("a", "a"))
+    new = TokenFirewall(reg, CAPS, 10**6, "t", 300, 20, overhead=bound,
+                        typical_overhead=Overhead(step=0, call=3, final=25),
+                        step_overhead_fn=lambda s: 20,
+                        final_system_tokens=110).on_plan(plan("a", "a"))
+    assert new.expected_total < old.expected_total                 # typical, not worst case
+    assert new.ceiling_total == old.ceiling_total - (300 - 110)    # bounds kept; final call smaller
+    assert new.expected_total <= new.high_total <= new.ceiling_total
+    reg.close()
+
+
+def test_typical_values_are_clamped_to_the_bounds(tmp_path):
+    reg = Registry(tmp_path / "r.db")
+    bound = Overhead(step=10, call=2, final=5)
+    fw = TokenFirewall(reg, CAPS, 10**6, "t", 100, 20, overhead=bound,
+                       typical_overhead=Overhead(step=50, call=50, final=50),
+                       step_overhead_fn=lambda s: 999)
+    assert fw.typical_overhead == bound
+    assert fw._step_overhead_fn(PlanStep(step_id=1, tool="a", input_description="x")) == 10
+    r = fw.on_plan(plan("a"))
+    assert r.expected_total <= r.ceiling_total
     reg.close()

@@ -58,6 +58,8 @@ The planner is forced, via a Pydantic schema, to output structured steps:
 
 The planner's own guess about how many calls a step needs is ignored. The estimator uses calls per step observed in the registry.
 
+> **Implementation note (plan format):** an empty `steps` list is allowed and means "answer directly": the run is only the final-answer call. The planner prompt must say to always call the plan function, even with an empty list. Step descriptions are cut to 64 tokens when sent to the executor.
+
 **7. Cost Model**
 
 **Symbols:** S = system prompt tokens, Q = task tokens, C_j = context accumulated after step j, t_j = tool output tokens, o_j = LLM output tokens, c_j = calls in step j.
@@ -81,6 +83,13 @@ Expected E = sum of tokens over all calls
 high = k \* E
 
 The claim is that about 90% of new runs finish at or under the high estimate, provided they resemble the calibration tasks. This needs n of at least 9 to be defined, and we aim for 30 or more per task type. If there is too little data, fall back to the ceiling.
+
+> **Implementation notes (cost model):**
+> - **Overhead terms.** The real context grows by more than t_j + o_j. At each step start C += h_step (the step's instruction message), after every call C += h_call (chat-template tokens around the reply and tool result), and before the final call C += h_final. The adapter measures them from real calls and bounds them, so the Ceiling stays a true upper bound.
+> - **High = min(Ceiling, max(Expected, k × Expected)).** It is never below Expected and never above the Ceiling; both only add coverage.
+> - **Planning spend.** Planner calls are counted in spent and checked against the hard cap, but excluded from calibration: r = (A − planning) / E_execution.
+> - **Typical vs bound.** Expected uses typical values: each step's real instruction size, the median per-call overhead, and tool output only on the calls that use a tool (all but the closing summary). The Ceiling uses the bounds and tool output on every call. Both price the final call without tool schemas (S_final, measured), as the adapter sends it. Before this, Expected ran 25–40% high on real runs.
+> - **Rejected calls** are charged at their worst case for the budget but never recorded as registry samples; they are logged separately.
 
 **8. Execution Flow**
 
@@ -110,13 +119,15 @@ where k_rem is calibrated the same way, using remaining-cost ratios recorded at 
 
 Re-prediction covers the remaining cost only, added to what has already been spent. Checkpoint overhead is negligible, since it is arithmetic on numbers we already have.
 
+> **Implementation notes (execution flow):** planning happens before the plan is intercepted and is already in spent when the first numbers are shown. A re-plan is triggered when the executor replies REPLAN (at most 2 per run); new steps are renumbered after the finished ones. "Possible retry" is shown only when a step made more LLM calls than the registry median for its tool.
+
 **9. Budget, Threshold, and Hard Cap**
 
 - **Budget:** a per-run token limit set by the user. The default is derived from registry data (for example, a multiple of the median total for that task type) once data exists.
 
 - **Hard cap:** a fixed token limit enforced on the real running total. Because the check runs between LLM calls, one call can overshoot by at most its own max_tokens, so the hard cap is set at budget minus that amount. This is the one absolute guarantee.
 
-> **Implementation note (supersedes the rule above):** a call costs its input (S + Q + C) plus its output, so `budget − max_tokens` can overshoot by the input size. The code checks before every call: allow it only if `spent + input + max_tokens ≤ budget`. See README.md, Design decisions, item 1.
+> **Implementation note (supersedes the rule above):** a call costs its input (S + Q + C) plus its output, so `budget − max_tokens` can overshoot by the input size. The code checks before every call, planner and final calls included: allow it only if `spent + input + max output ≤ budget`. See README.md, Design decisions, item 1.
 
 **10. Cheaper Alternatives: The Tier Ladder**
 
@@ -129,6 +140,8 @@ Re-prediction covers the remaining cost only, added to what has already been spe
 - **Tier 3:** finalize now, with one capped LLM call that answers from the context gathered so far.
 
 Each tier's ceiling is at most the previous tier's, so a cheaper option always exists by construction. The selection rule picks the highest tier whose spent + remaining ceiling fits the budget. Tiers only move down, so it always terminates. This needs a final-answer node in the graph. The ladder guarantees cheaper, not equally good, and the pause screen should say so. If spent already exceeds the budget, nothing can bring it back under, so the user chooses between Tier 3, stopping, or raising the budget.
+
+> **Implementation note (tiers):** the pause screen offers only the tiers whose worst case fits the budget, plus continue, stop and raise budget; tiers are chosen by the user, never automatically. The suggested new budget is High; only the Ceiling guarantees that the run can finish.
 
 **11. Pause Screen**
 
@@ -144,9 +157,13 @@ Shows spent so far, expected, high, and ceiling; why the projection changed (for
 
 4.  For a tool with no data, use its ceiling and mark the prediction low confidence.
 
+> **Implementation notes (cold start):** seeding records only tool output sizes; until real runs supply LLM output sizes and calls per step, those metrics use their caps and the tool is marked low confidence. The first runs of each task type are labelled `warmup:<type>` so their ratios stay out of calibration. Steps cut off by the hard cap are kept out of the registry (partial numbers would make tools look cheaper).
+
 **13. Technology (free tier)**
 
 LangGraph, Python, Groq and Gemini free tiers (pin the model versions tested), SQLite, Streamlit, GitHub.
+
+> **Implementation note (technology):** only Groq is used (`openai/gpt-oss-20b`, `reasoning_effort="low"`, client retries off); Gemini is not. Groq has no dated model snapshots and `system_fingerprint` varies per call, so only the model id is pinned; a daily re-measurement of S and the overheads is the drift check. Dependencies are pinned in `pyproject.toml`.
 
 **14. Scope**
 
@@ -167,6 +184,8 @@ LangGraph, Python, Groq and Gemini free tiers (pin the model versions tested), S
 5.  Our token counts match the provider's reported usage. We treat reported usage as truth.
 
 6.  Coverage guarantees hold only when new tasks resemble calibration tasks.
+
+> **Implementation notes (assumptions, as tested):** (1) caps are enforceable in the LangGraph executor: verified. (2) the plan schema is followed: 30/30 with function calling at default effort; at low effort only with the "always call the plan function" prompt (10/10). (5) our counts vs provider usage: tiktoken undercounts by 65–100 tokens per call, so the check uses the last reported prompt_tokens plus new messages plus a margin; no estimate has been below the real count in live runs.
 
 **16. Claims**
 

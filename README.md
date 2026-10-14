@@ -4,7 +4,7 @@ Python middleware that predicts the token cost of a LangGraph plan-and-execute
 agent before it runs, re-checks it after every step, and never lets a run
 cross its budget.
 
-## Status: Phase 3 in progress (seeding and batch tooling built; data collection running)
+## Status: Phase 4 done (dashboard); Phase 3 data collection running
 
 | Module | Role (design doc component) |
 |---|---|
@@ -21,14 +21,29 @@ cross its budget.
 | `atf/seeding.py` | Cold start: tool output sizes from direct tool calls (no LLM) |
 | `atf/batch.py` | Resumable batches of real runs: warm-up labels, ledger, drift check, report |
 | `atf/ratelimit.py` | Client-side pacing for the Groq free tier (TPM, RPM, daily requests) |
+| `atf/fake_llm.py` | Offline fake provider and tools (tests, simulated scenarios) |
+| `atf/dashboard/` | Dashboard logic: session databases, scenarios, event reducer, runner, charts |
+| `dashboard/app.py` | Streamlit dashboard (Phase 4) |
 
 ## Run it
 
+Needs Python 3.10 or newer. Everything runs from the project folder in a
+local virtual environment, `.venv`:
+
 ```bash
-pip install -e ".[dev,langgraph]"
-pytest -q                          # 591 tests, all offline
-python examples/offline_demo.py    # calibrate, normal run, runaway run
-python examples/groq_demo.py       # live runs on Groq (GROQ_API_KEY in .env)
+python3 -m venv .venv
+.venv/bin/pip install -e ".[dev,langgraph,dashboard]"
+.venv/bin/pytest -q                          # 1081 tests, offline, no API key needed
+.venv/bin/python examples/offline_demo.py    # calibrate, normal run, runaway run
+.venv/bin/streamlit run dashboard/app.py     # dashboard; simulated mode needs no key
+```
+
+Live runs (the Groq demo, the daily batch, the dashboard's live mode) need a
+Groq key in `.env`, which is git-ignored:
+
+```bash
+cp .env.example .env    # then put your key after GROQ_API_KEY=
+.venv/bin/python examples/groq_demo.py
 ```
 
 ## LangGraph adapter
@@ -70,10 +85,14 @@ fw.record_final(output); fw.finish("completed")
 1. **Hard cap includes the input.** The design doc sets the hard cap at
    `budget - max_tokens`. A call costs its input (S + Q + C) plus its output,
    so that rule can overshoot by the input size. The check here runs before
-   every call: allow only if `spent + input + max_tokens <= budget`. This is
-   the version that actually guarantees the budget.
-2. **High is clamped to the Ceiling.** Actual cost can never exceed the
-   Ceiling, so clamping never lowers coverage.
+   every call, planner and final calls included: allow it only if
+   `spent + input + max output <= budget`. This is the version that actually
+   guarantees the budget.
+2. **High = min(Ceiling, max(Expected, k × Expected)).** It is never shown
+   below Expected (when calibration runs mostly came in under their
+   Expected, k < 1 would put it there); raising High can only add coverage,
+   so the ~90% claim holds. It is clamped to the Ceiling because actual cost
+   can never exceed the Ceiling, so clamping never lowers coverage.
 3. **Calibration without leakage.** Samples are added to the registry only
    after a run finishes, so each run's Expected comes from a registry that
    did not contain it. Ratios are recorded only from clean runs (completed,
@@ -99,6 +118,24 @@ fw.record_final(output); fw.finish("completed")
    descriptions are cut to 64 tokens and only the first tool call of a reply
    is kept. Tests drive every call to its caps and check that the Ceiling is
    never below actual usage.
+9. **"Possible retry" means more calls than usual.** A step that overruns
+   its prediction is called a possible retry only when it made more LLM
+   calls than the registry median for its tool. A normal step can need
+   several calls (a tool call, then a summary); with no data on the tool,
+   no retry is claimed.
+10. **Expected is the typical cost; the Ceiling is the bound.** Expected
+   uses typical overheads (each step's real instruction size, the median
+   per-call overhead), adds a step's tool output only on the calls that use a
+   tool (all but the closing summary), and prices the final call without tool
+   schemas, as the adapter sends it. The Ceiling keeps the bounds and the
+   tool output on every call, and also prices the final call without schemas
+   (measured, so it stays a true bound). Typical values are clamped to the
+   bounds, so Expected <= Ceiling by construction.
+11. **Rejected calls are charged, not sampled.** A call the provider rejects
+   is charged at its worst case (input + max_tokens) for the budget, and it
+   uses a call slot, but its output is unknown, so it is never recorded as an
+   `llm_output_tokens` sample. Each one is logged in the `rejected_calls`
+   table instead.
 
 ## Phase 3: collecting data
 
@@ -148,6 +185,35 @@ calibration needs anyway: runs must be sequential on one registry. The first run
 warm-up when its tools and the final call each have 5+ samples of every
 metric (or after 15 runs).
 
+## Phase 4: dashboard
+
+```bash
+.venv/bin/pip install -e ".[dev,langgraph,dashboard]"
+.venv/bin/streamlit run dashboard/app.py
+```
+
+- **Simulated mode** (default, labelled on screen): six scripted scenarios
+  run offline with a fake model and fake tools. They cover a normal run, an
+  oversized tool output, a retry loop, a fan-out, answering directly, and
+  the hard cap. Predictions come from a session copy of `atf_demo.db`.
+  *Prepare demo data* adds 10 synthetic Normal runs to that copy, so High is
+  calibrated and the Normal run passes while the runaways pause. Everything
+  offline mode adds is marked synthetic in the history, the registry view
+  and the calibration note.
+- **Live mode** (opt-in): one Groq run per click, predicted from a read-only
+  snapshot of `atf.db` (Phase 3 calibration), paced by its own limiter
+  (150 requests/day, in `runs/dashboard_quota.json`). It shares Groq's daily
+  quota with the batch, and the page says so.
+- The page shows the plan with predicted and actual tokens per step,
+  Spent/Expected/High/Ceiling against the budget, spend per LLM call with
+  the projected total at each checkpoint, and the pause screen (design doc
+  §11). The pause screen gives the reason, a confidence note, and every
+  option with its worst-case cost. When a run finishes, the strip leads with
+  the **Actual** token total, compared with the upfront Expected, High and
+  Ceiling.
+- The dashboard never writes to `atf_demo.db` or `atf.db`; tests check both
+  files are byte-for-byte unchanged.
+
 ## Known limitations
 
 **Model version.** Groq has no dated snapshot of `openai/gpt-oss-20b`, and
@@ -173,14 +239,32 @@ whenever results drift.
   and adds no samples. Its spend appears only in the returned `RunResult`.
 - The probe calls that measure S and the overheads (about 8 calls, once per
   model and prompt) are not charged to any run budget.
-- A call the provider rejects is charged at its worst case and its output is
-  logged as `max_tokens`. This biases `llm_output_tokens` upward.
 - Re-planned runs and runs that changed tier add samples but no calibration
   ratios (by design), so High is calibrated only on clean runs.
-
 - A tool with only some metrics recorded (for example seeded tool outputs
   but no real runs yet) uses its cap for the missing metrics and is marked
   low confidence until every metric has at least 5 samples.
+
+**Expected's residual bias.** Before decision 10, real runs finished at
+0.6–0.75 of Expected, so High was always floored to Expected. With it,
+Expected is within a few percent (see the live numbers in the final report of
+2026-10-14). One small bias remains: an LLM reply's reasoning tokens are
+counted into the context Expected re-sends, but reasoning is never re-sent,
+so Expected stays a few percent high when replies carry much reasoning.
+Fixing it needs visible output stored per call in the registry. Calibration
+ratios recorded before 2026-10-14 were computed against the old Expected.
+
+**Rejected tool calls.** gpt-oss sometimes emits a malformed tool name (for
+example `calculator<|channel|>commentary`) and Groq rejects the call with a
+400. The call is charged at its worst case (input + max_tokens), which keeps
+the budget guarantee but can inflate a run's spend noticeably (2 of 7 calls
+in one live smoke test, +2,392 tokens). The registry is not affected
+(decision 11); see the `rejected_calls` table for how often it happens.
+
+**Fresh clones have no demo database.** `atf_demo.db` is git-ignored, so in
+a fresh clone the dashboard's simulated mode starts from an empty registry
+(the sidebar says so). Prepare demo data still calibrates it, with numbers
+within a few tokens of the ones in `docs/demo-script.md`.
 
 **Daily quota.** The batch counts only its own requests. Groq's 1,000/day
 also includes anything else using the same key that day (the demo, manual
@@ -206,6 +290,6 @@ records the current run as aborted, stops, and retries it next time.
   `spikes/phase2_assumptions.py`; see CLAUDE.md for the Groq findings.
 - **Phase 3 (in progress):** seeding and batch tooling done (see above);
   about 160 real runs over 2–4 days.
-- **Phase 4:** Streamlit dashboard: plan, three numbers, live spend, pause screen.
+- **Phase 4 (done):** Streamlit dashboard (see above).
 - **Phase 5:** Evaluation: prediction error, runaway detection rate,
   comparison with a plain reactive cutoff.
