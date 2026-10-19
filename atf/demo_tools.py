@@ -54,6 +54,10 @@ def calculator(expression: str) -> str:
     return str(value)
 
 
+# Same input, same output: the adapter keeps this tool's output size per input.
+calculator.metadata = {"deterministic": True}
+
+
 @tool
 def web_search(query: str) -> str:
     """Search the web. Returns the top results as title, snippet and URL."""
@@ -99,6 +103,9 @@ def make_file_reader(root: str | Path) -> BaseTool:
         except UnicodeDecodeError:
             return f"File error: {path} is not a UTF-8 text file."
 
+    # Deterministic, and its input (a path under `root`) is often named in the
+    # task, so the adapter can size the output from disk before the run.
+    file_reader.metadata = {"deterministic": True, "root": str(root)}
     return file_reader
 
 

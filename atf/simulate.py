@@ -45,7 +45,7 @@ def run(fw: TokenFirewall, plan: Plan, behaviour: dict[str, ToolBehaviour],
         C = fw.C + fw.overhead.step
         try:
             for _ in range(calls):
-                inp = fw.S + fw.Q + C
+                inp = fw._S_of(step) + fw.Q + C
                 fw.check_call(inp)
                 o = min(rng.randint(*b.llm_output), fw.caps.max_output_tokens)
                 t_raw = rng.randint(*b.tool_output)

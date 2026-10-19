@@ -10,7 +10,7 @@ from fakes import FIXED, PER_MESSAGE, FakeBadRequest, FakeProvider, FakeRateLimi
 from langchain_core.tools import tool  # noqa: E402
 from langchain_core.utils.function_calling import convert_to_openai_tool  # noqa: E402
 
-from atf import Caps, Registry  # noqa: E402
+from atf import Caps, PlanStep, Registry  # noqa: E402
 from atf.demo_tools import calculator, make_file_reader, web_search  # noqa: E402
 from atf.langgraph_adapter import (CALL_OVERHEAD_SAFETY, DESC_LIMIT,  # noqa: E402
                                    MSG_OVERHEAD_SAFETY, FirewalledAgent, InputCounter,
@@ -436,3 +436,91 @@ def test_rejected_planner_call_is_logged(reg, tmp_path):
     r = agent.run("Do it.", budget=50_000, task_type="t")
     assert r.outcome == "completed"
     assert [x["kind"] for x in reg.rejected_calls(r.firewall.run_id)] == ["plan"]
+
+
+# ---- 2026-10-19: step-only tool binding, per-tool S, file sizes -------------
+@tool
+def chatty(query: str) -> str:
+    """A tool with a long description, so its schema is much bigger than the
+    others: it exists to check that the input estimate follows the schema
+    size when consecutive steps bind different tools. Lorem ipsum dolor sit
+    amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut
+    labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud."""
+    return "chatty result"
+
+
+def test_each_step_binds_only_its_own_tool(reg, tmp_path):
+    script = [("plan", [("small", "a", True), ("big", "b", True)]),
+              ("tool", "small", {"query": "a"}, 20), ("text", "ok", 10),
+              ("tool", "big", {"query": "b"}, 20), ("text", "ok", 10),
+              ("text", "Answer.", 10)]
+    agent, p, _ = make(reg, tmp_path, script)
+    r = agent.run("Do a then b.", budget=50_000, task_type="t")
+    assert r.outcome == "completed"
+    assert p.bound == [("small",), ("small",), ("big",), ("big",), ()]   # the final call binds none
+
+
+def test_each_tool_has_its_own_measured_system_size(reg, tmp_path):
+    agent, _, _ = make(reg, tmp_path, [], tools=(small, chatty))
+    for t in (small, chatty):
+        schema = count_text(json.dumps(convert_to_openai_tool(t)))
+        assert agent.S_tool[t.name] - agent.S_final == schema
+    assert agent.S_tool["chatty"] > agent.S_tool["small"] + 50
+
+
+@pytest.mark.parametrize("order", [("chatty", "small", "chatty"), ("small", "chatty", "small")])
+def test_estimate_follows_schema_size_when_the_tool_changes(reg, tmp_path, order):
+    script = [("plan", [(t, t, True) for t in order])]
+    for t in order:
+        script += [("tool", t, {"query": "x"}, 20), ("text", "ok", 10)]
+    script.append(("text", "Answer.", 10))
+    agent, p, _ = make(reg, tmp_path, script, tools=(small, chatty))
+    r = agent.run("Use the tools in order.", budget=50_000, task_type="t")
+    assert r.outcome == "completed"
+    assert not r.margin_violations                                   # never below the real count
+    gaps = [c.est_input - c.real_input for c in r.calls if c.kind != "plan"]
+    assert max(gaps) <= 32 + 16 * 3 + 5                               # and not wildly above it
+
+
+def test_file_sizes_are_read_before_the_run_and_kept_per_input(reg, tmp_path):
+    from atf.demo_tools import make_file_reader
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "small.csv").write_text("a,b\n1,2\n")
+    (data / "large.csv").write_text("x,y\n" + "\n".join(f"{i},{i * 7}" for i in range(150)))
+    reader = make_file_reader(data)
+    keep = lambda rep: next(o for o in rep.options if o.kind == "continue")
+    roomy = Caps(max_output_tokens=100, max_calls_per_step=3, tool_output_limit=2_000,
+                 final_max_output_tokens=120, plan_max_output_tokens=200)
+    for _ in range(10):                                              # some history for file_qa
+        for metric, value in (("calls_per_step", 2), ("tool_output_tokens", 300),
+                              ("llm_output_tokens", 30)):
+            reg.add_sample("file_reader", metric, value, "file_qa")
+        reg.add_sample("__final__", "llm_output_tokens", 40, "file_qa")
+
+    def run_on(name):
+        script = [("plan", [("file_reader", f"Read {name}", True)]),
+                  ("tool", "file_reader", {"path": name}, 20), ("text", "ok", 10),
+                  ("text", "Answer.", 10)]
+        agent, p, _ = make(reg, tmp_path, script, tools=(reader,), on_pause=keep, caps=roomy)
+        return agent, agent.run(f"Read {name} and sum it.", budget=50_000, task_type="file_qa")
+
+    size = {n: count_text((data / n).read_text()) for n in ("small.csv", "large.csv")}
+    agent, r_small = run_on("small.csv")
+    assert agent.tool_output_hint(r_small.plan.steps[0], "") == size["small.csv"]
+    _, r_large = run_on("large.csv")
+    exp = lambda r: r.first_report.expected_total - r.firewall.planning_spent
+    # the file is in the context for the step's second call and the final call
+    assert exp(r_large) - exp(r_small) == 2 * (size["large.csv"] - size["small.csv"])
+    assert reg.input_size("file_reader", "large.csv") == count_text((data / "large.csv").read_text())
+    unnamed = PlanStep(step_id=1, tool="file_reader", input_description="read the file")
+    assert agent.tool_output_hint(unnamed, "no file named here") is None
+
+
+def test_paths_outside_the_data_folder_are_never_sized(reg, tmp_path):
+    from atf.demo_tools import make_file_reader
+    (tmp_path / "data").mkdir()
+    (tmp_path / "secret.txt").write_text("nope " * 100)
+    agent, _, _ = make(reg, tmp_path, [], tools=(make_file_reader(tmp_path / "data"),))
+    step = PlanStep(step_id=1, tool="file_reader", input_description="Read ../secret.txt")
+    assert agent.tool_output_hint(step, "") is None

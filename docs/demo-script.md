@@ -4,7 +4,7 @@ Six simulated scenarios on the dashboard. Everything runs offline (a scripted
 fake model and fake tools), so it makes no API calls and works without a Groq
 key. The banner at the top says **"Simulated scenario"** the whole time.
 
-Numbers below were measured on 2026-10-14 (after the Expected fix) with the
+Numbers below were measured on 2026-10-19 (after the per-task estimator changes) with the
 steps exactly as written: same order, same choices. Each finished run adds
 calibration data, so a different order shifts them by a few tokens. In a
 fresh clone without `atf_demo.db` they can also differ slightly.
@@ -35,12 +35,12 @@ page says so everywhere it uses them.
 
 Scenario **Normal run**, budget **5,500**, **Run**.
 
-- No pause. The strip leads with **Actual tokens 3,343**, shown in green as
-  **−1,148 vs High**.
-- Upfront prediction: Expected **3,650**, High **4,491**, Ceiling **42,210**
-  (shown as 42.2K), Budget **5,500**.
-- Plan table, predicted vs actual: step 1 `file_reader` **984 → 950**,
-  step 2 `calculator` **1,360 → 1,350**.
+- No pause. The strip leads with **Actual tokens 2,923**, shown in green as
+  **−1,289 vs High**.
+- Upfront prediction: Expected **3,199**, High **4,212**, Ceiling **41,580**
+  (shown as 41.6K), Budget **5,500**.
+- Plan table, predicted vs actual: step 1 `file_reader` **763 → 742**,
+  step 2 `calculator` **1,148 → 1,138**.
 
 > "High was under the budget, so the firewall stayed silent. Spend per LLM
 > call shows the blue spend line climbing while the orange projected total
@@ -55,9 +55,9 @@ Scenario **Normal run**, budget **5,500**, **Run**.
 Scenario **Oversized tool output**, **Run**. It pauses after step 1.
 
 Pause screen, point at:
-- **Spent so far 2,635**; the projection is now Expected/High **8,206**,
-  Ceiling **21,753**, Budget **5,500**.
-- **Why:** *"Step 1 used 2,150 tokens vs 985 expected (tool output 6,000
+- **Spent so far 2,427**; the projection is now Expected/High **7,786**,
+  Ceiling **21,227**, Budget **5,500**.
+- **Why:** *"Step 1 used 1,942 tokens vs 764 expected (tool output 6,000
   tokens, truncated)."*
 
 > "The file came back at 6,000 tokens. The cap truncated it to 1,500 before it
@@ -65,11 +65,11 @@ Pause screen, point at:
 > the firewall stops and asks before spending more. Notice it does not call
 > this a retry: two calls is normal for this tool."
 
-- Options: **Continue** (worst case 21,753), **Tier 3: Finalize now** (worst
-  case **4,444**), **Stop**, **Raise the budget** (suggested 8,206; the
+- Options: **Continue** (worst case 21,227), **Tier 3: Finalize now** (worst
+  case **4,236**), **Stop**, **Raise the budget** (suggested 7,786; the
   caption explains that only the Ceiling guarantees the run can finish).
 
-Click **Tier 3**. The result reads *"Finished after switching to Tier 3: 4,341
+Click **Tier 3**. The result reads *"Finished after switching to Tier 3: 4,133
 tokens… within the budget (5,500)."* Step 2 shows **dropped (tier 3)**.
 
 > "Tiers are cheaper, not equally good. The page says so on every option."
@@ -78,26 +78,26 @@ tokens… within the budget (5,500)."* Step 2 shows **dropped (tier 3)**.
 
 Scenario **Retry loop**, **Run**. It pauses after step 1.
 
-- **Spent so far 2,363**, High **6,221**, Ceiling **19,197**.
-- **Why:** *"Step 1 used 1,878 tokens vs 987 expected (3 LLM calls vs usually
+- **Spent so far 2,051**, High **5,697**, Ceiling **18,567**.
+- **Why:** *"Step 1 used 1,566 tokens vs 764 expected (3 LLM calls vs usually
   2, possible retry)."*
 
 > "This time it does call it a retry: three calls where this tool usually
 > needs two. The calls-per-step cap already stopped the loop at three."
 
-Click **Stop now**. The result reads *"Stopped at your choice at 2,363 tokens of
+Click **Stop now**. The result reads *"Stopped at your choice at 2,051 tokens of
 the 5,500 budget."* Step 2 shows **not run**.
 
 ## 4. Fan-out (45 s)
 
 Scenario **Fan-out**, **Run**. It pauses **before step 1**.
 
-- **Spent so far 624** (planning only), Expected **36,621**, High **46,181**,
-  Ceiling **429,627**, Budget **5,500**.
+- **Spent so far 624** (planning only), Expected **35,161**, High **48,045**,
+  Ceiling **427,437**, Budget **5,500**.
 - **Why:** *"The upfront prediction (High) is above the budget."*
 - Confidence note: *"Low confidence (sparse data) for: `web_search`."*
 - The plan table lists six searches and a calculator, with predictions
-  growing step by step (1,155 … 7,015), because every call re-sends the
+  growing step by step (947 … 6,807), because every call re-sends the
   growing context.
 - On the chart, the projected totals sit off the top of the scale and are
   drawn as triangles.
@@ -113,7 +113,7 @@ Click **Tier 3** (worst case **889**). Result: **778** tokens, every step
 Scenario **Answer directly**, **Run**.
 
 - Plan: *"Empty plan: the agent answers directly with one final call."*
-- No pause. **Actual 605**; Expected **606**, High **646**, Ceiling **844**.
+- No pause. **Actual 605**; Expected **606**, High **662**, Ceiling **844**.
 
 > "Not every task needs tools. The planner may return an empty plan, and the
 > run is a single capped answer."
@@ -121,13 +121,13 @@ Scenario **Answer directly**, **Run**.
 ## 6. Hard cap (45 s)
 
 Scenario **Hard cap**, budget **3,000**, **Run**. It pauses at the plan
-(High **4,487** > **3,000**).
+(High **4,094** > **3,000**).
 
 > "Now I ignore the warning on purpose."
 
 Click **Continue as planned**. The run stops itself: *"Stopped by the hard cap
-at 2,615 tokens: the next call could have crossed the 3,000 budget. The
-upfront High was 4,487."* Step 1 shows **cut off by the hard cap**, and step 2
+at 2,407 tokens: the next call could have crossed the 3,000 budget. The
+upfront High was 4,094."* Step 1 shows **cut off by the hard cap**, and step 2
 **not run**.
 
 > "Before every call the firewall checks spent + input + maximum output

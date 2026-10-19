@@ -87,8 +87,12 @@ def label_for(task_type: str, expected_tools: list[str], reg: Registry,
 
 # ---- drift -----------------------------------------------------------------
 def measurements(agent: FirewalledAgent) -> dict[str, int]:
-    return {"S_exec": agent.S_exec, "S_plan": agent.S_plan, "overhead_step": agent.overhead.step,
-            "overhead_call": agent.overhead.call, "overhead_final": agent.overhead.final}
+    m = {"S_exec": agent.S_exec, "S_plan": agent.S_plan, "S_final": agent.S_final,
+         "overhead_step": agent.overhead.step, "overhead_call": agent.overhead.call,
+         "overhead_final": agent.overhead.final,
+         "typical_call": agent.typical_overhead.call, "typical_final": agent.typical_overhead.final}
+    m.update({f"S_tool:{name}": s for name, s in sorted(agent.S_tool.items())})
+    return m
 
 
 def check_drift(agent: FirewalledAgent, state_path: str | Path, ledger_path: str | Path,
@@ -148,22 +152,27 @@ def run_batch(agent: FirewalledAgent, reg: Registry, suite: dict[str, Any],
               ledger_path: str | Path, budget: int = 20_000, max_runs: int | None = None,
               warmup_max: int = 15, log: Callable[[str], None] = print,
               limiter: Any = None) -> BatchResult:
-    """With `limiter`, a run starts only if a whole run fits in the daily
-    token budget. The firewall's hard cap guarantees a run never spends more
+    """A task type's `budget` in the suite overrides `budget`. With `limiter`,
+    a run starts only if a whole run fits in the daily token budget. The firewall's hard cap guarantees a run never spends more
     than `budget`, so the batch stops cleanly between runs, never mid-run."""
     result = BatchResult()
     for task_type, variant in queue(suite, finished_ids(read_ledger(ledger_path))):
         if max_runs is not None and result.runs >= max_runs:
             result.stopped_by = f"--max-runs {max_runs}"
             break
-        if limiter is not None and limiter.tokens_left() < budget + RUN_MARGIN:
+        run_budget = suite["types"][task_type].get("budget", budget)
+        if limiter is not None and limiter.tokens_left() < run_budget + RUN_MARGIN:
             result.stopped_by = (f"daily token budget: {limiter.tokens_left():,} tokens left in the "
-                                 f"last 24 h, a run may need up to {budget + RUN_MARGIN:,}")
+                                 f"last 24 h, a {task_type} run may need up to "
+                                 f"{run_budget + RUN_MARGIN:,}")
             break
         label = label_for(task_type, suite["types"][task_type]["expected_tools"], reg,
                           read_ledger(ledger_path), warmup_max)
         try:
-            r = agent.run(variant["task"], budget=budget, task_type=label)
+            # Warm-up runs keep their own calibration label but feed the task
+            # type's registry statistics.
+            r = agent.run(variant["task"], budget=run_budget, task_type=label,
+                          sample_context=task_type)
         except RateLimitExhausted as e:
             append_ledger(ledger_path, {"event": "run", "variant": variant["id"],
                                         "task_type": task_type, "label": label,

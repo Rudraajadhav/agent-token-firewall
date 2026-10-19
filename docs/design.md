@@ -90,6 +90,7 @@ The claim is that about 90% of new runs finish at or under the high estimate, pr
 > - **Planning spend.** Planner calls are counted in spent and checked against the hard cap, but excluded from calibration: r = (A − planning) / E_execution.
 > - **Typical vs bound.** Expected uses typical values: each step's real instruction size, the median per-call overhead, and tool output only on the calls that use a tool (all but the closing summary). The Ceiling uses the bounds and tool output on every call. Both price the final call without tool schemas (S_final, measured), as the adapter sends it. Before this, Expected ran 25–40% high on real runs.
 > - **Rejected calls** are charged at their worst case for the budget but never recorded as registry samples; they are logged separately.
+> - **Per task type, per step, per input (2026-10-19).** The registry keeps distributions per tool *and task type* (design §5's "per tool and step type"), falling back to the tool's pool below 5 samples. Each step binds only its own tool and has its own measured S. A deterministic tool whose input is known before the run (a named file) is priced at its real output size. Calibration was reset when these changed Expected.
 
 **8. Execution Flow**
 

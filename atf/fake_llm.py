@@ -46,6 +46,7 @@ class FakeProvider:
         self.calls_per_step = calls_per_step or {}
         self.summary_tokens, self.answer = summary_tokens, answer
         self.log = []      # (kind, max_tokens, input_tokens, output_tokens) per answered call
+        self.bound = []    # tool names bound on each non-probe executor/final call
         self.probes = 0
         self.ids = 0
 
@@ -70,6 +71,8 @@ class FakeProvider:
         if len(msgs) == 2 and msgs[1].content in (EXECUTOR_PROBE, PLANNER_PROBE):
             self.probes += 1
             return self._msg("", [], 1, inp, model), structured_schema
+        if structured_schema is None:
+            self.bound.append(tuple(getattr(model, "arg_names", {})))
         if not self.script and self.auto_plan is not None:
             item = self._auto(model, msgs, structured_schema)
         else:

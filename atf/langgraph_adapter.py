@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import statistics
 import logging
 import time
@@ -124,6 +125,23 @@ def count_message(m: BaseMessage) -> int:
     for tc in getattr(m, "tool_calls", None) or []:
         n += count_text(tc["name"]) + count_text(json.dumps(tc["args"]))
     return n
+
+
+PATH_RE = re.compile(r"[\w./-]+\.(?:csv|txt|log|md|json|tsv)\b")
+
+
+def _mentioned_paths(text: str) -> list[str]:
+    """File paths named in a task or step description, e.g. 'notes/meeting.txt'."""
+    return list(dict.fromkeys(p.removeprefix("./") for p in PATH_RE.findall(text)))
+
+
+def input_key(args: dict) -> str:
+    """Key for a deterministic tool's input: a single argument as itself
+    (a file path, an expression), several as sorted JSON."""
+    if len(args) == 1:
+        value = str(next(iter(args.values()))).strip()
+        return value.removeprefix("./")
+    return json.dumps(args, sort_keys=True)
 
 
 def margin(new_messages: int) -> int:
@@ -397,6 +415,14 @@ class FirewalledAgent:
         self.S_final = measure_system_tokens(
             lambda m: self.llm_factory(1).invoke(m), EXECUTOR_SYSTEM, EXECUTOR_PROBE,
             ["no tools: final call"], s_cache_path, sleep)
+        # Each step binds only its own tool (binding all of them let the model call
+        # the calculator in the middle of a search, which is where every malformed
+        # `calculator<|channel|>commentary` call came from), so each tool has its own S.
+        self.S_tool = {
+            t.name: measure_system_tokens(
+                lambda m, t=t: self.llm_factory(1).bind_tools([t], parallel_tool_calls=False).invoke(m),
+                EXECUTOR_SYSTEM, EXECUTOR_PROBE, [schema, "this tool only"], s_cache_path, sleep)
+            for t, schema in zip(tools, tool_schemas)}
         measured = measure_overheads(llm_factory, s_cache_path, sleep)
         longest_tool = max(self.tools, key=count_text)
         step_template = count_text(STEP_PROMPT.format(step_id=9999, tool=longest_tool, desc=""))
@@ -422,23 +448,58 @@ class FirewalledAgent:
     def typical_step_overhead(self, step: PlanStep) -> int:
         return self.msg_overhead + count_text(self.step_message(step))
 
+    def step_system(self, step: PlanStep) -> int:
+        """S of a step's calls: the executor prompt plus only that tool's schema."""
+        return self.S_tool.get(step.tool, self.S_exec)
+
+    def tool_output_hint(self, step: PlanStep, task: str) -> int | None:
+        """The exact output size of a deterministic tool whose input is known
+        before the run, or None. For file_reader: the files the step (or else
+        the task) names, sized from the registry's per-input record or from
+        disk. The largest one counts, since a reply reads one file per call."""
+        tool = self.tools.get(step.tool)
+        root = (getattr(tool, "metadata", None) or {}).get("root")
+        if not root:
+            return None
+        sizes = [self._file_size(step.tool, Path(root), p)
+                 for p in _mentioned_paths(step.input_description) or _mentioned_paths(task)]
+        sizes = [s for s in sizes if s is not None]
+        return max(sizes) if sizes else None
+
+    def _file_size(self, tool: str, root: Path, rel: str) -> int | None:
+        known = self.reg.input_size(tool, rel)
+        if known is not None:
+            return known
+        target = (root / rel).resolve()
+        if not target.is_relative_to(root.resolve()) or not target.is_file():
+            return None
+        try:
+            return count_text(target.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, OSError):
+            return None
+
     # model builders (max_tokens is set per call from the current caps)
-    def _executor_llm(self, max_tokens: int):
-        return self.llm_factory(max_tokens).bind_tools(list(self.tools.values()),
-                                                      parallel_tool_calls=False)
+    def _executor_llm(self, max_tokens: int, tool: str | None = None):
+        """The executor model. With `tool`, only that tool is bound."""
+        bound = [self.tools[tool]] if tool is not None else list(self.tools.values())
+        return self.llm_factory(max_tokens).bind_tools(bound, parallel_tool_calls=False)
 
     def _planner(self, max_tokens: int):
         return self.llm_factory(max_tokens).with_structured_output(
             self.plan_schema, method="function_calling", include_raw=True)
 
-    def run(self, task: str, budget: int, task_type: str) -> RunResult:
-        return _Run(self, task, budget, task_type).execute()
+    def run(self, task: str, budget: int, task_type: str,
+            sample_context: str | None = None) -> RunResult:
+        """`sample_context`: the registry context to read and write (default:
+        task_type); the batch passes the type without its warm-up label."""
+        return _Run(self, task, budget, task_type, sample_context).execute()
 
 
 class _Run:
     """State of one run. The LangGraph nodes are closures over it."""
 
-    def __init__(self, agent: FirewalledAgent, task: str, budget: int, task_type: str):
+    def __init__(self, agent: FirewalledAgent, task: str, budget: int, task_type: str,
+                 sample_context: str | None = None):
         self.a, self.task = agent, task
         self.Q = count_text(task)
         self.fw = TokenFirewall(agent.reg, agent.caps, budget, task_type,
@@ -446,9 +507,15 @@ class _Run:
                                 coverage=agent.coverage, overhead=agent.overhead,
                                 typical_overhead=agent.typical_overhead,
                                 step_overhead_fn=agent.typical_step_overhead,
-                                final_system_tokens=agent.S_final)
+                                final_system_tokens=agent.S_final,
+                                sample_context=sample_context,
+                                step_system_fn=agent.step_system,
+                                tool_output_hint_fn=lambda s: agent.tool_output_hint(s, task))
         self.msgs: list[BaseMessage] = [SystemMessage(EXECUTOR_SYSTEM), HumanMessage(task)]
-        self.counter = InputCounter(agent.S_exec + self.Q, seen=2)
+        # `reported` includes the system size of whatever was bound on the last
+        # call; it starts as the tool-free prompt and shifts when tools change.
+        self.counter = InputCounter(agent.S_final + self.Q, seen=2)
+        self.counter_S = agent.S_final
         self.calls: list[CallRecord] = []
         self.reports: list[Report] = []
         self.report: Report | None = None
@@ -572,6 +639,12 @@ class _Run:
             return "stop"
         return "execute" if self.fw._pending() else "final"
 
+    def _use_system(self, S: int) -> None:
+        """The next call binds a different tool set: move the input estimate's
+        baseline by the difference in system size (measured per tool)."""
+        self.counter.reported += S - self.counter_S
+        self.counter_S = S
+
     # ---- one plan step -----------------------------------------------------
     def _run_tools(self, tool_calls: list[dict], step: PlanStep) -> int:
         """Execute the tool calls of one LLM reply. The combined output is
@@ -587,6 +660,10 @@ class _Run:
                     raw = f"Tool error: {type(e).__name__}: {e}"
             ids = ENC.encode(raw, disallowed_special=())
             raw_total += len(ids)
+            tool = self.a.tools.get(tc["name"])
+            if tc["name"] == step.tool and (getattr(tool, "metadata", None) or {}).get("deterministic") \
+                    and not raw.startswith(("Tool error", "File error", "Calculator error")):
+                self.a.reg.record_input_size(step.tool, input_key(tc["args"]), len(ids))
             kept = ENC.decode(ids[:room])
             room -= count_text(kept)
             self.calls[-1].tool_tokens += count_text(kept)
@@ -598,12 +675,13 @@ class _Run:
         self._emit("step_start", step_id=step.step_id)
         # The description is cut so the step message stays within h_step.
         self.msgs.append(HumanMessage(self.a.step_message(step)))
+        self._use_system(self.a.step_system(step))
         total, outs, raw_tool, last_text, rejected = 0, [], 0, "", 0
         try:
             for _ in range(self.fw.caps.max_calls_per_step):
                 max_out = self.fw.caps.max_output_tokens
                 est = self.counter.estimate(self.msgs)
-                model, sent = self.a._executor_llm(max_out), list(self.msgs)
+                model, sent = self.a._executor_llm(max_out, step.tool), list(self.msgs)
                 msg = self._call("step", step.step_id, est, max_out,
                                  lambda: model.invoke(sent), lambda m: m)
                 if msg is None:            # rejected: charged, uses one call slot,
@@ -628,7 +706,7 @@ class _Run:
         except HardCapReached:
             return {"outcome": "stopped_hard_cap"}
 
-        context = (self.counter.reported - self.fw.S - self.fw.Q
+        context = (self.counter.reported - self.counter_S - self.fw.Q
                    + sum(count_message(m) for m in self.msgs[self.counter.seen:]))
         self.step_results.append(f"Step {step.step_id} ({step.tool}): "
                                  f"{last_text or '(no summary; call limit reached)'}")
@@ -651,10 +729,10 @@ class _Run:
     # ---- final answer ------------------------------------------------------
     def node_final(self, state: _State) -> _State:
         self.msgs.append(HumanMessage(FINAL_PROMPT))
+        self._use_system(self.a.S_final)              # the final call binds no tools
         try:
             for _ in range(2):  # one retry if the provider rejects the call
                 max_out = self.fw.caps.final_max_output_tokens
-                # No tools bound, so the real input is smaller than this estimate.
                 est = self.counter.estimate(self.msgs)
                 model, sent = self.a.llm_factory(max_out), list(self.msgs)
                 msg = self._call("final", None, est, max_out, lambda: model.invoke(sent),

@@ -5,6 +5,7 @@
    "expected_tools": [
     "file_reader"
    ],
+   "budget": 20000,
    "variants": [
     {
      "id": "file_qa-000",
@@ -208,6 +209,7 @@
    "expected_tools": [
     "web_search"
    ],
+   "budget": 20000,
    "variants": [
     {
      "id": "web_fact-000",
@@ -396,6 +398,7 @@
     "web_search",
     "calculator"
    ],
+   "budget": 30000,
    "variants": [
     {
      "id": "web_calc-000",
@@ -581,6 +584,7 @@
   },
   "direct": {
    "expected_tools": [],
+   "budget": 20000,
    "variants": [
     {
      "id": "direct-000",

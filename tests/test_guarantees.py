@@ -55,7 +55,10 @@ def test_expected_le_high_le_ceiling_in_every_report(tmp_path, seed_):
                        typical_overhead=Overhead(step=rng.randint(0, 150), call=rng.randint(0, 40),
                                                  final=rng.randint(0, 80)),
                        step_overhead_fn=lambda s: rng.randint(-5, 200),   # clamped by the firewall
-                       final_system_tokens=rng.randint(1, S))
+                       final_system_tokens=rng.randint(1, S),
+                       sample_context=rng.choice([None, "t", "other"]),
+                       step_system_fn=lambda s, sizes={t: rng.randint(1, 900) for t in TOOLS}: sizes[s.tool],
+                       tool_output_hint_fn=lambda s: rng.choice([None, rng.randint(0, 9000)]))
     reports = []
     for name in ("on_plan", "after_step", "on_replan", "choose"):     # record every report
         original = getattr(fw, name)

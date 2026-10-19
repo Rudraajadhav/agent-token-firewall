@@ -61,7 +61,9 @@ excluded from calibration ratios: `(actual - planning) / expected_execution`;
 a step is called a "possible retry" only when it made more LLM calls than the
 registry median for its tool (no data: never); Expected uses typical overheads, tool
 output only on the calls that use a tool, and S_final (no tool schemas) for the final
-call, while the Ceiling keeps the bounds; rejected calls never become registry samples.
+call, while the Ceiling keeps the bounds; rejected calls never become registry samples;
+statistics are per task type (5+ samples, else the tool's pool); each step binds only its
+own tool and uses its own measured S; known deterministic inputs (files) are priced exactly.
 
 ## Groq facts (from `spikes/phase2_assumptions.py`)
 
@@ -92,12 +94,16 @@ call, while the Ceiling keeps the bounds; rejected calls never become registry s
 
 ```bash
 .venv/bin/pip install -e ".[dev,langgraph]"
-.venv/bin/pytest -q                       # 1081 tests, must stay green
+.venv/bin/pytest -q                       # 1103 tests, must stay green
 .venv/bin/python examples/offline_demo.py
 ```
 
 ## Phase 3 data collection
 
+- Pacing: rolling 24 h, 90% of 200,000 tokens/day and 900 requests; a run starts only if
+  its whole budget fits. web_calc's budget is 30,000 (suite.json), others 20,000.
+- Calibration was reset on 2026-10-19 (`scripts/migrate_2026_10_19.py`, applied; ratios in
+  `calibration_archive`). Any future change to Expected needs the same kind of reset.
 - Seed once: `.venv/bin/python scripts/seed_registry.py`. Daily (README has the one-liner):
   `git pull --ff-only`, `.venv/bin/python scripts/batch_runs.py`, then commit and push
   `runs/ledger.jsonl`, `atf.db` and `atf.db.seeded.json` (tracked; binary db, so one batch

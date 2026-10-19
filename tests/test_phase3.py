@@ -388,3 +388,25 @@ def test_rate_limit_exhaustion_keeps_the_providers_message(tmp_path):
         raise TPD("Rate limit reached for model on tokens per day (TPD): Limit 200000")
     with pytest.raises(RateLimitExhausted, match="tokens per day"):
         with_rate_limit_retry(refuse, sleep=lambda s: None)
+
+
+def test_batch_uses_the_types_budget_and_its_registry_context(tmp_path):
+    reg = Registry(tmp_path / "r.db")
+    ledger = tmp_path / "ledger.jsonl"
+    suite = json.loads(json.dumps(SUITE))
+    suite["types"]["web_calc"]["budget"] = 30_000
+    agent = batch_agent(tmp_path, reg)
+    real_run, seen = agent.run, []
+
+    def spy(task, budget, task_type, sample_context=None):
+        seen.append((task_type, budget, sample_context))
+        return real_run(task, budget=budget, task_type=task_type, sample_context=sample_context)
+    agent.run = spy
+    run_batch(agent, reg, suite, ledger, max_runs=8, log=lambda s: None)
+    by_type = {}
+    for label, budget, ctx in seen:
+        assert ctx == label.removeprefix(WARMUP_PREFIX)           # warm-up feeds the type's stats
+        by_type[ctx] = budget
+    assert by_type == {"file_qa": 20_000, "web_fact": 20_000, "web_calc": 30_000, "direct": 20_000}
+    contexts = {r[0] for r in reg.conn.execute("SELECT DISTINCT context FROM samples")}
+    assert contexts <= {"file_qa", "web_fact", "web_calc", "direct"}

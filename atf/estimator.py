@@ -26,6 +26,14 @@ step's real instruction size, the median per-call overhead), and tool output
 only on the calls that use a tool. A step's last call is usually the summary
 that ends it, so a step of c calls adds tool output max(1, c - 1) times.
 Every typical value is at most its Ceiling counterpart, so Expected <= Ceiling.
+
+Per-step refinements (all optional, all used by the LangGraph adapter):
+- each step may have its own S (the executor binds only that step's tool, so
+  only that tool's schema is in the prompt); both numbers use it, since it is
+  measured;
+- Expected reads the registry in the run's context (task type);
+- a deterministic tool whose input is known before the run (a file on disk)
+  gets its exact output size instead of the median (clamped to the cap).
 """
 from __future__ import annotations
 
@@ -62,6 +70,7 @@ class StepParams:
     llm_output: int
     tool_calls: int | None = None     # calls that add tool output; None = every call
     step_overhead: int | None = None  # this step's h_step; None = overhead.step
+    system: int | None = None         # this step's S; None = the run's S
 
 
 @dataclass
@@ -79,9 +88,10 @@ def simulate(params: list[StepParams], S: int, Q: int, C: int, final_output: int
     for p in params:
         C += overhead.step if p.step_overhead is None else p.step_overhead
         tool_calls = p.calls if p.tool_calls is None else p.tool_calls
+        S_step = S if p.system is None else p.system
         step_tokens = 0
         for i in range(p.calls):
-            step_tokens += (S + Q + C) + p.llm_output
+            step_tokens += (S_step + Q + C) + p.llm_output
             C += (p.tool_output if i < tool_calls else 0) + p.llm_output + overhead.call
         per_step.append(step_tokens)
     C += overhead.final
@@ -89,13 +99,22 @@ def simulate(params: list[StepParams], S: int, Q: int, C: int, final_output: int
     return Estimate(total=sum(per_step) + final_call, per_step=per_step, final_call=final_call)
 
 
-def ceiling_params(steps: list[PlanStep], caps: Caps) -> list[StepParams]:
+StepFn = Callable[[PlanStep], int]
+HintFn = Callable[[PlanStep], "int | None"]
+
+
+def ceiling_params(steps: list[PlanStep], caps: Caps,
+                   step_system_fn: StepFn | None = None) -> list[StepParams]:
     return [StepParams(s.tool, caps.max_calls_per_step, caps.tool_output_limit,
-                       caps.max_output_tokens) for s in steps]
+                       caps.max_output_tokens,
+                       system=None if step_system_fn is None else step_system_fn(s))
+            for s in steps]
 
 
 def expected_params(steps: list[PlanStep], caps: Caps, registry: Registry,
-                    step_overhead_fn: Callable[[PlanStep], int] | None = None
+                    step_overhead_fn: StepFn | None = None, context: str | None = None,
+                    tool_output_hint_fn: HintFn | None = None,
+                    step_system_fn: StepFn | None = None
                     ) -> tuple[list[StepParams], list[str]]:
     """Median-based parameters, clamped to caps.
 
@@ -107,12 +126,15 @@ def expected_params(steps: list[PlanStep], caps: Caps, registry: Registry,
     """
     params, low_conf = [], []
     for s in steps:
-        st = registry.stats(s.tool)
+        st = registry.stats(s.tool, context)
         step_oh = None if step_overhead_fn is None else step_overhead_fn(s)
+        system = None if step_system_fn is None else step_system_fn(s)
+        hint = None if tool_output_hint_fn is None else tool_output_hint_fn(s)
         if st is None:
             p = ceiling_params([s], caps)[0]
-            params.append(StepParams(p.tool, p.calls, p.tool_output, p.llm_output,
-                                     step_overhead=step_oh))
+            tool_output = p.tool_output if hint is None else min(caps.tool_output_limit, hint)
+            params.append(StepParams(p.tool, p.calls, tool_output, p.llm_output,
+                                     step_overhead=step_oh, system=system))
             low_conf.append(s.tool)
             continue
         if st.missing or st.n < MIN_CONFIDENT_SAMPLES:
@@ -121,19 +143,23 @@ def expected_params(steps: list[PlanStep], caps: Caps, registry: Registry,
         median_or_cap = lambda metric, cap, lo=0: min(cap, max(lo, round(m[metric]))) \
             if metric in m else cap
         calls = median_or_cap("calls_per_step", caps.max_calls_per_step, lo=1)
+        tool_output = median_or_cap("tool_output_tokens", caps.tool_output_limit) if hint is None \
+            else min(caps.tool_output_limit, max(0, hint))
         params.append(StepParams(
             tool=s.tool,
             calls=calls,
-            tool_output=median_or_cap("tool_output_tokens", caps.tool_output_limit),
+            tool_output=tool_output,
             llm_output=median_or_cap("llm_output_tokens", caps.max_output_tokens),
             tool_calls=max(1, calls - 1),
             step_overhead=step_oh,
+            system=system,
         ))
     return params, sorted(set(low_conf))
 
 
-def final_output_expected(caps: Caps, registry: Registry) -> tuple[int, bool]:
-    st = registry.stats(FINAL)
+def final_output_expected(caps: Caps, registry: Registry,
+                          context: str | None = None) -> tuple[int, bool]:
+    st = registry.stats(FINAL, context)
     if st is None or "llm_output_tokens" not in st.median:
         return caps.final_max_output_tokens, False
     return min(caps.final_max_output_tokens, round(st.median["llm_output_tokens"])), True
@@ -142,17 +168,21 @@ def final_output_expected(caps: Caps, registry: Registry) -> tuple[int, bool]:
 def estimate_expected(steps: list[PlanStep], caps: Caps, registry: Registry,
                       S: int, Q: int, C: int = 0, overhead: Overhead = NO_OVERHEAD,
                       S_final: int | None = None,
-                      step_overhead_fn: Callable[[PlanStep], int] | None = None) -> Estimate:
+                      step_overhead_fn: StepFn | None = None, context: str | None = None,
+                      tool_output_hint_fn: HintFn | None = None,
+                      step_system_fn: StepFn | None = None) -> Estimate:
     """`overhead` here is the *typical* overhead; `step_overhead_fn(step)`
     gives a step's real h_step (both must not exceed the Ceiling's bounds)."""
-    params, low_conf = expected_params(steps, caps, registry, step_overhead_fn)
-    final_out, has_final_data = final_output_expected(caps, registry)
+    params, low_conf = expected_params(steps, caps, registry, step_overhead_fn, context,
+                                       tool_output_hint_fn, step_system_fn)
+    final_out, has_final_data = final_output_expected(caps, registry, context)
     est = simulate(params, S, Q, C, final_out, overhead, S_final)
     est.low_confidence_tools = low_conf + ([] if has_final_data else [FINAL])
     return est
 
 
 def estimate_ceiling(steps: list[PlanStep], caps: Caps, S: int, Q: int, C: int = 0,
-                     overhead: Overhead = NO_OVERHEAD, S_final: int | None = None) -> Estimate:
-    return simulate(ceiling_params(steps, caps), S, Q, C, caps.final_max_output_tokens,
-                    overhead, S_final)
+                     overhead: Overhead = NO_OVERHEAD, S_final: int | None = None,
+                     step_system_fn: StepFn | None = None) -> Estimate:
+    return simulate(ceiling_params(steps, caps, step_system_fn), S, Q, C,
+                    caps.final_max_output_tokens, overhead, S_final)

@@ -20,7 +20,7 @@ import json
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any, Callable
+from typing import Callable
 
 from .langgraph_adapter import RateLimitExhausted, _is_rate_limit, count_message, count_text
 

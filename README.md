@@ -33,7 +33,7 @@ local virtual environment, `.venv`:
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev,langgraph,dashboard]"
-.venv/bin/pytest -q                          # 1081 tests, offline, no API key needed
+.venv/bin/pytest -q                          # 1103 tests, offline, no API key needed
 .venv/bin/python examples/offline_demo.py    # calibrate, normal run, runaway run
 .venv/bin/streamlit run dashboard/app.py     # dashboard; simulated mode needs no key
 ```
@@ -136,6 +136,22 @@ fw.record_final(output); fw.finish("completed")
    uses a call slot, but its output is unknown, so it is never recorded as an
    `llm_output_tokens` sample. Each one is logged in the `rejected_calls`
    table instead.
+12. **Statistics per task type.** The same tool behaves differently in
+   different tasks (web_search: 2 calls per step in web_fact, 3 in web_calc on
+   2026-10-17). Samples carry their run's task type; a metric uses the type's
+   own samples once it has 5, otherwise the tool's whole pool. Warm-up runs
+   feed their type's statistics but keep their own calibration label.
+13. **Each step binds only its own tool.** With every tool bound, the model
+   called the calculator in the middle of searches and file reads (4 of 4 in
+   a test; every malformed `calculator<|channel|>commentary` call came from
+   this). Each step now binds one tool, so each tool's system size is
+   measured, both numbers use the step's own size, and the input estimate
+   shifts by the schema difference when consecutive calls bind different tools.
+14. **Known inputs are priced exactly.** A deterministic tool whose input is
+   named in the task (`file_reader` and a file in the data folder) gets its
+   real output size, read from disk or from the per-input record kept in
+   `tool_inputs`, instead of the median. Only Expected uses it; the Ceiling
+   keeps the cap.
 
 ## Phase 3: collecting data
 
@@ -156,9 +172,13 @@ Each step runs only if the previous one succeeded, so a failed pull or a
 stopped batch (for example a drift warning) commits nothing.
 
 It runs the task suite (`tasks/suite.json`: `file_qa`, `web_fact`,
-`web_calc`, `direct`, about 45 variants each) round-robin until the suite is
-done or today's quota is used (900 requests, paced to 90% of 8,000
-tokens/min and 30 requests/min). It is safe to stop and restart: finished
+`web_calc`, `direct`, about 45 variants each; budget 20,000 tokens per run,
+30,000 for web_calc) round-robin until the suite is done or the daily quota
+is used. Pacing: 90% of Groq's limits (30 requests/min, 8,000 tokens/min,
+1,000 requests/day and 200,000 tokens/day) over a rolling 24 hours. Groq's
+headers don't report the daily token limit; it stopped the 2026-10-17 batch.
+A run starts only if its whole budget fits in what is left, so the batch
+stops cleanly between runs. It is safe to stop and restart: finished
 runs are skipped, and a run cut off by rate limits is retried next time.
 Each start re-measures S and the overheads (~8 requests); if they moved by
 more than 2 tokens it runs nothing and says so. Inspect, then re-run with
@@ -260,6 +280,18 @@ example `calculator<|channel|>commentary`) and Groq rejects the call with a
 the budget guarantee but can inflate a run's spend noticeably (2 of 7 calls
 in one live smoke test, +2,392 tokens). The registry is not affected
 (decision 11); see the `rejected_calls` table for how often it happens.
+
+**Calibration was reset on 2026-10-19.** The estimator changes (decisions
+12–14) changed Expected, so `scripts/migrate_2026_10_19.py` archived all 77
+ratios (37 calibration runs) in `calibration_archive` and tagged existing
+samples with their task type. No sample was deleted. Calibration restarts
+at zero: High equals the Ceiling until a type has 9 new clean runs.
+
+**Stale call counts (file_qa, web_calc).** Step-only binding removed the
+calculator detours, so file and search steps now take 2 calls where the
+2026-10-17 history says 3 (11 of 13 file_qa file steps, 22 of 24 web_calc
+search steps). Until new samples outnumber them, Expected for those two
+types runs high (live file_qa check: 0.62; 0.98 when re-priced with 2 calls).
 
 **Fresh clones have no demo database.** `atf_demo.db` is git-ignored, so in
 a fresh clone the dashboard's simulated mode starts from an empty registry

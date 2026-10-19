@@ -78,7 +78,10 @@ def test_ceiling_is_never_below_actual_usage(tmp_path, seed_):
                        typical_overhead=Overhead(step=rng.randint(0, 100), call=rng.randint(0, 50),
                                                  final=rng.randint(0, 80)),
                        step_overhead_fn=lambda s: rng.randint(0, 120),
-                       final_system_tokens=rng.randint(10, S))
+                       final_system_tokens=rng.randint(10, S),
+                       step_system_fn=lambda s, sizes={"a": rng.randint(10, 600),
+                                                       "b": rng.randint(10, 600)}: sizes[s.tool],
+                       tool_output_hint_fn=lambda s: rng.choice([None, rng.randint(0, 9000)]))
     planning = rng.randint(0, 2000)
     if planning:
         fw.check_call(planning // 2, plan=True)

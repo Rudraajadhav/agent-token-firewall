@@ -73,17 +73,18 @@ def direct() -> list[str]:
 
 
 def main() -> None:
-    types = {
-        "file_qa": (file_qa(), ["file_reader"]),
-        "web_fact": (web_fact(), ["web_search"]),
-        "web_calc": (web_calc(), ["web_search", "calculator"]),
-        "direct": (direct(), []),
+    types = {   # name: (tasks, tools expected, token budget per run)
+        "file_qa": (file_qa(), ["file_reader"], 20_000),
+        "web_fact": (web_fact(), ["web_search"], 20_000),
+        "web_calc": (web_calc(), ["web_search", "calculator"], 30_000),   # median ~12,700
+        "direct": (direct(), [], 20_000),
     }
     suite = {"version": 1, "types": {}}
-    for name, (tasks, tools) in types.items():
+    for name, (tasks, tools, budget) in types.items():
         random.Random(name).shuffle(tasks)
         suite["types"][name] = {
             "expected_tools": tools,   # used to decide when warm-up is over
+            "budget": budget,
             "variants": [{"id": f"{name}-{i:03d}", "task": t} for i, t in enumerate(tasks)],
         }
     out = ROOT / "tasks" / "suite.json"
