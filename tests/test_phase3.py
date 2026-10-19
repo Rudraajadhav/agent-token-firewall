@@ -68,7 +68,7 @@ def test_settle_frees_the_reservation(tmp_path):
     assert clock.slept == []
 
 
-def test_daily_limit_persists_and_resets_at_utc_midnight(tmp_path):
+def test_daily_request_limit_persists_and_rolls_over_24_hours(tmp_path):
     clock = Clock()
     rl = limiter(tmp_path, clock, daily_requests=3)
     for _ in range(3):
@@ -77,9 +77,40 @@ def test_daily_limit_persists_and_resets_at_utc_midnight(tmp_path):
         rl.acquire(10)
     with pytest.raises(RateLimitExhausted):               # a restart does not reset it
         limiter(tmp_path, clock, daily_requests=3).acquire(10)
-    clock.t += DAY
+    clock.t += DAY - 60                                   # still inside the 24 h window
+    with pytest.raises(RateLimitExhausted):
+        limiter(tmp_path, clock, daily_requests=3).acquire(10)
+    clock.t += 120                                        # the first requests have aged out
     limiter(tmp_path, clock, daily_requests=3).acquire(10)
-    assert json.loads((tmp_path / "state.json").read_text())["requests"] == 1
+    assert len(json.loads((tmp_path / "state.json").read_text())["usage"]) == 1
+
+
+def test_daily_token_budget_counts_settled_usage_and_refuses_beyond_it(tmp_path):
+    clock = Clock()
+    rl = limiter(tmp_path, clock, tpd=10_000, daily_requests=10**6)      # 9,000 with headroom
+    for _ in range(4):
+        e = rl.acquire(3_000)          # reserved at the worst case ...
+        rl.settle(e, 2_000)            # ... settled to the real usage
+        clock.t += 61
+    assert rl.tokens_last_24h() == 8_000 and rl.tokens_left() == 1_000
+    restarted = limiter(tmp_path, clock, tpd=10_000, daily_requests=10**6)
+    assert restarted.tokens_last_24h() == 8_000                         # persisted
+    with pytest.raises(RateLimitExhausted, match="daily token budget"):
+        restarted.acquire(1_500)
+    restarted.acquire(900)
+    clock.t += DAY
+    assert restarted.tokens_left() == 9_000
+
+
+def test_old_state_file_is_migrated(tmp_path):
+    (tmp_path / "state.json").write_text(json.dumps(
+        {"date": "2026-10-17", "requests": 258, "baseline": {"S_exec": 285}}))
+    rl = limiter(tmp_path, Clock())
+    assert rl.requests_last_24h() == 0
+    rl.acquire(10)
+    state = json.loads((tmp_path / "state.json").read_text())
+    assert "date" not in state and "requests" not in state
+    assert state["baseline"] == {"S_exec": 285} and len(state["usage"]) == 1
 
 
 def test_limited_chat_groq_reserves_and_settles(tmp_path, monkeypatch):
@@ -323,3 +354,37 @@ def test_report_summarises_progress(tmp_path):
         assert text.count(f"{t}:") == 1
     assert "calibration ratios n=" in text and "coverage:" in text
     assert FINAL not in text
+
+
+def test_batch_stops_cleanly_before_a_run_that_could_exceed_the_daily_tokens(tmp_path):
+    reg = Registry(tmp_path / "r.db")
+    ledger = tmp_path / "ledger.jsonl"
+    clock = Clock()
+    rl = limiter(tmp_path, clock, tpd=100_000, daily_requests=10**6)    # 90,000 with headroom
+    rl.settle(rl.acquire(0), 60_000)                                      # 30,000 left
+    agent = batch_agent(tmp_path, reg)
+    real_run = agent.run
+
+    def run_and_charge(*a, **k):            # what limited_groq_llm does call by call
+        r = real_run(*a, **k)
+        rl.settle(rl.acquire(0), 9_000)     # pretend each run cost 9,000 tokens
+        return r
+    agent.run = run_and_charge
+    res = run_batch(agent, reg, SUITE, ledger, budget=5_000, limiter=rl, log=lambda s: None)
+    # 30,000 left; each run may need 5,000 + 2,000: runs at 30k, 21k, 12k left; stops at 3k
+    assert res.runs == 3 and res.stopped_by.startswith("daily token budget")
+    assert all(x["outcome"] != "aborted" for x in read_ledger(ledger))   # stopped between runs
+    none = run_batch(agent, reg, SUITE, ledger, budget=5_000, limiter=rl, log=lambda s: None)
+    assert none.runs == 0 and none.stopped_by.startswith("daily token budget")
+
+
+def test_rate_limit_exhaustion_keeps_the_providers_message(tmp_path):
+    from atf.langgraph_adapter import with_rate_limit_retry
+
+    class TPD(FakeRateLimit):
+        class response:
+            headers = {"retry-after": "395"}
+    def refuse():
+        raise TPD("Rate limit reached for model on tokens per day (TPD): Limit 200000")
+    with pytest.raises(RateLimitExhausted, match="tokens per day"):
+        with_rate_limit_retry(refuse, sleep=lambda s: None)

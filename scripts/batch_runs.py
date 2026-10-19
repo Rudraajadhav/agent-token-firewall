@@ -48,7 +48,8 @@ def main() -> int:
     limiter = RateLimiter(daily_requests=args.daily_requests, state_path=args.state)
     if args.report:
         print(report(read_ledger(args.ledger), reg))
-        print(f"requests today: {limiter.requests_today()}/{args.daily_requests}")
+        print(f"last 24 h: {limiter.requests_today()}/{args.daily_requests} requests, "
+              f"{limiter.tokens_last_24h():,}/{limiter.daily_token_limit:,} tokens")
         return 0
 
     try:
@@ -66,9 +67,10 @@ def main() -> int:
         return 2
 
     result = run_batch(agent, reg, load_suite(args.suite), args.ledger, budget=args.budget,
-                       max_runs=args.max_runs)
+                       max_runs=args.max_runs, limiter=limiter)
     print(f"\n{result.runs} runs, stopped by: {result.stopped_by}; outcomes {result.outcomes}")
-    print(f"requests today: {limiter.requests_today()}/{args.daily_requests}\n")
+    print(f"last 24 h: {limiter.requests_today()}/{args.daily_requests} requests, "
+          f"{limiter.tokens_last_24h():,}/{limiter.daily_token_limit:,} tokens\n")
     print(report(read_ledger(args.ledger), reg))
     reg.close()
     return 0

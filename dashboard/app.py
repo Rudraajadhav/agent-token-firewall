@@ -100,7 +100,8 @@ with st.sidebar:
         budget = st.number_input("Budget (tokens)", min_value=1_000, step=1_000, value=20_000,
                                  disabled=running)
         limiter = RateLimiter(daily_requests=LIVE_DAILY_REQUESTS, state_path=LIVE_QUOTA_STATE)
-        st.caption(f"Dashboard requests today: {limiter.requests_today()}/{LIVE_DAILY_REQUESTS}")
+        st.caption(f"Dashboard use in the last 24 h: {limiter.requests_today()}/{LIVE_DAILY_REQUESTS} "
+                   f"requests, {limiter.tokens_last_24h():,} tokens")
         can_run = st.checkbox("I understand this uses the shared Groq quota", disabled=running)
 
     if st.button("Run", type="primary", disabled=running or not can_run, width="stretch"):

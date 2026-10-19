@@ -190,7 +190,7 @@ def with_rate_limit_retry(fn: Callable[[], Any], sleep: Callable[[float], None] 
                 raise
             after = _retry_after(e)
             if wait is None or (after is not None and after > MAX_RATE_LIMIT_WAIT):
-                raise RateLimitExhausted(f"rate limited (retry-after={after})") from e
+                raise RateLimitExhausted(f"rate limited (retry-after={after}): {str(e)[:300]}") from e
             wait = max(wait, after or 0)
             log.info("rate limited, waiting %ss", wait)
             sleep(wait)

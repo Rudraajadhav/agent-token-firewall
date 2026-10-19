@@ -139,13 +139,26 @@ class BatchResult:
     outcomes: dict[str, int] = field(default_factory=dict)
 
 
+# Extra room per run beyond its budget: the limiter's own per-call estimate
+# can differ slightly from the firewall's.
+RUN_MARGIN = 2_000
+
+
 def run_batch(agent: FirewalledAgent, reg: Registry, suite: dict[str, Any],
               ledger_path: str | Path, budget: int = 20_000, max_runs: int | None = None,
-              warmup_max: int = 15, log: Callable[[str], None] = print) -> BatchResult:
+              warmup_max: int = 15, log: Callable[[str], None] = print,
+              limiter: Any = None) -> BatchResult:
+    """With `limiter`, a run starts only if a whole run fits in the daily
+    token budget. The firewall's hard cap guarantees a run never spends more
+    than `budget`, so the batch stops cleanly between runs, never mid-run."""
     result = BatchResult()
     for task_type, variant in queue(suite, finished_ids(read_ledger(ledger_path))):
         if max_runs is not None and result.runs >= max_runs:
             result.stopped_by = f"--max-runs {max_runs}"
+            break
+        if limiter is not None and limiter.tokens_left() < budget + RUN_MARGIN:
+            result.stopped_by = (f"daily token budget: {limiter.tokens_left():,} tokens left in the "
+                                 f"last 24 h, a run may need up to {budget + RUN_MARGIN:,}")
             break
         label = label_for(task_type, suite["types"][task_type]["expected_tools"], reg,
                           read_ledger(ledger_path), warmup_max)
