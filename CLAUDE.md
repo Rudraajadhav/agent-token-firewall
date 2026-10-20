@@ -94,7 +94,7 @@ own tool and uses its own measured S; known deterministic inputs (files) are pri
 
 ```bash
 .venv/bin/pip install -e ".[dev,langgraph]"
-.venv/bin/pytest -q                       # 1103 tests, must stay green
+.venv/bin/pytest -q                       # 1106 tests, must stay green
 .venv/bin/python examples/offline_demo.py
 ```
 
@@ -104,6 +104,9 @@ own tool and uses its own measured S; known deterministic inputs (files) are pri
   its whole budget fits. web_calc's budget is 30,000 (suite.json), others 20,000.
 - Calibration was reset on 2026-10-19 (`scripts/migrate_2026_10_19.py`, applied; ratios in
   `calibration_archive`). Any future change to Expected needs the same kind of reset.
+- Warm-up ends when a type has 5 samples *of its own* per metric. A `rewarm` ledger event
+  restarts a type's warm-up (used 2026-10-20 for file_qa and web_calc, whose pre-binding
+  samples were re-tagged `<type>@pre-2026-10-19` by `scripts/rewarm_2026_10_20.py`).
 - Seed once: `.venv/bin/python scripts/seed_registry.py`. Daily (README has the one-liner):
   `git pull --ff-only`, `.venv/bin/python scripts/batch_runs.py`, then commit and push
   `runs/ledger.jsonl`, `atf.db` and `atf.db.seeded.json` (tracked; binary db, so one batch

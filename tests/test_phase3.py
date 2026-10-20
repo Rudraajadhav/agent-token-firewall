@@ -1,5 +1,6 @@
 """Phase 3: rate limiter, registry seeding, batch runs (all offline)."""
 import json
+from pathlib import Path
 
 import pytest
 
@@ -410,3 +411,57 @@ def test_batch_uses_the_types_budget_and_its_registry_context(tmp_path):
     assert by_type == {"file_qa": 20_000, "web_fact": 20_000, "web_calc": 30_000, "direct": 20_000}
     contexts = {r[0] for r in reg.conn.execute("SELECT DISTINCT context FROM samples")}
     assert contexts <= {"file_qa", "web_fact", "web_calc", "direct"}
+
+
+# ---- re-warm (2026-10-20) ----------------------------------------------------
+def test_warm_up_needs_the_types_own_samples(tmp_path):
+    reg = Registry(tmp_path / "r.db")
+    for _ in range(10):                      # plenty of shared-pool data, none of file_qa's own
+        for m, v in (("calls_per_step", 3), ("tool_output_tokens", 300), ("llm_output_tokens", 40)):
+            reg.add_sample("file_reader", m, v, "file_qa@pre-2026-10-19")
+        reg.add_sample(FINAL, "llm_output_tokens", 50, "file_qa@pre-2026-10-19")
+    from atf.batch import tool_is_warm
+    assert tool_is_warm(reg, "file_reader")                      # the pool is warm ...
+    assert not tool_is_warm(reg, "file_reader", "file_qa")       # ... file_qa's own data is not
+    for _ in range(5):
+        for m, v in (("calls_per_step", 2), ("tool_output_tokens", 300), ("llm_output_tokens", 40)):
+            reg.add_sample("file_reader", m, v, "file_qa")
+        reg.add_sample(FINAL, "llm_output_tokens", 50, "file_qa")
+    assert tool_is_warm(reg, "file_reader", "file_qa") and tool_is_warm(reg, FINAL, "file_qa")
+    assert reg.stats("file_reader", "file_qa").median["calls_per_step"] == 2
+
+
+def test_rewarm_event_restarts_warm_up_for_those_types_only(tmp_path):
+    reg = Registry(tmp_path / "r.db")
+    real = {"event": "run", "task_type": "file_qa", "label": "file_qa", "outcome": "completed", "ts": 1.0}
+    other = {"event": "run", "task_type": "web_fact", "label": "web_fact", "outcome": "completed", "ts": 1.0}
+    ledger = [real, other]
+    assert label_for("file_qa", ["file_reader"], reg, ledger, 15) == "file_qa"
+    ledger.append({"event": "rewarm", "types": ["file_qa"], "ts": 2.0})
+    assert label_for("file_qa", ["file_reader"], reg, ledger, 15) == "warmup:file_qa"
+    assert label_for("web_fact", ["web_search"], reg, ledger, 15) == "web_fact"   # untouched
+    warm_runs = [{"event": "run", "task_type": "file_qa", "label": "warmup:file_qa",
+                  "outcome": "completed", "ts": 3.0 + i} for i in range(15)]
+    assert label_for("file_qa", ["file_reader"], reg, ledger + warm_runs, 15) == "file_qa"   # warmup_max
+
+
+def test_rewarm_script_retags_once_and_writes_the_ledger_event(tmp_path):
+    import subprocess
+    import sys
+    db, ledger = tmp_path / "atf.db", tmp_path / "ledger.jsonl"
+    reg = Registry(db)
+    reg.add_sample("file_reader", "calls_per_step", 3, "file_qa")
+    reg.add_sample("web_search", "calls_per_step", 3, "web_calc")
+    reg.add_sample("web_search", "calls_per_step", 2, "web_fact")
+    reg.close()
+    script = [sys.executable, str(Path(__file__).resolve().parent.parent / "scripts" / "rewarm_2026_10_20.py"),
+              "--db", str(db), "--ledger", str(ledger)]
+    subprocess.run(script, check=True, capture_output=True)
+    again = subprocess.run(script, check=True, capture_output=True, text=True).stdout
+    assert "Already applied" in again
+    reg = Registry(db)
+    assert sorted(r[0] for r in reg.conn.execute("SELECT context FROM samples")) == \
+        ["file_qa@pre-2026-10-19", "web_calc@pre-2026-10-19", "web_fact"]
+    assert reg.stats("file_reader").median["calls_per_step"] == 3      # still in the shared pool
+    events = [e for e in read_ledger(ledger) if e.get("event") == "rewarm"]
+    assert len(events) == 1 and events[0]["types"] == ["file_qa", "web_calc"]

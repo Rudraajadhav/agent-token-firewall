@@ -5,8 +5,10 @@
 - Warm-up runs are labelled `warmup:<type>`, so their ratios (priced from
   an almost empty registry, hence far too small) never enter that type's
   calibration. A type leaves warm-up when every expected tool and the final
-  call have all metrics with >= MIN_CONFIDENT_SAMPLES samples, or after
-  `warmup_max` runs. It never goes back.
+  call have all metrics with >= MIN_CONFIDENT_SAMPLES samples *of that
+  type's own*, or after `warmup_max` runs. It never goes back on its own; a
+  `rewarm` ledger event (written when a type's history is retired, e.g.
+  after a behaviour change) starts its warm-up again from that point.
 - An append-only JSONL ledger makes batches resumable: every finished run is
   skipped next time; a run aborted by rate limits is retried.
 - Each batch starts with a drift check: S and the overheads are re-measured
@@ -69,17 +71,32 @@ def queue(suite: dict[str, Any], done: set[str]) -> list[tuple[str, dict[str, st
 
 
 # ---- warm-up ---------------------------------------------------------------
-def tool_is_warm(reg: Registry, tool: str) -> bool:
-    st = reg.stats(tool)
-    return st is not None and not st.missing and st.n >= MIN_CONFIDENT_SAMPLES
+def tool_is_warm(reg: Registry, tool: str, context: str | None = None) -> bool:
+    """Every metric has MIN_CONFIDENT_SAMPLES samples; with `context`, they
+    must be that context's own (not the tool's shared pool)."""
+    st = reg.stats(tool, context)
+    if st is None or st.missing or st.n < MIN_CONFIDENT_SAMPLES:
+        return False
+    if context is None:
+        return True
+    needed = {"llm_output_tokens"} if tool == FINAL else set(st.median)
+    return needed <= st.contextual
+
+
+def last_rewarm(ledger: list[dict[str, Any]], task_type: str) -> float:
+    """Time of the latest `rewarm` event for this type (0 if none)."""
+    return max((e["ts"] for e in ledger if e.get("event") == "rewarm"
+                and task_type in e.get("types", [])), default=0.0)
 
 
 def label_for(task_type: str, expected_tools: list[str], reg: Registry,
               ledger: list[dict[str, Any]], warmup_max: int) -> str:
-    runs = [e for e in run_entries(ledger) if e["task_type"] == task_type and e["outcome"] != "aborted"]
+    since = last_rewarm(ledger, task_type)
+    runs = [e for e in run_entries(ledger) if e["task_type"] == task_type
+            and e["outcome"] != "aborted" and (not since or e.get("ts", 0) > since)]
     if any(not e["label"].startswith(WARMUP_PREFIX) for e in runs):
         return task_type                                     # never back to warm-up
-    warm = all(tool_is_warm(reg, t) for t in [*expected_tools, FINAL])
+    warm = all(tool_is_warm(reg, t, task_type) for t in [*expected_tools, FINAL])
     if warm or len(runs) >= warmup_max:
         return task_type
     return WARMUP_PREFIX + task_type

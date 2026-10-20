@@ -33,7 +33,7 @@ local virtual environment, `.venv`:
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev,langgraph,dashboard]"
-.venv/bin/pytest -q                          # 1103 tests, offline, no API key needed
+.venv/bin/pytest -q                          # 1106 tests, offline, no API key needed
 .venv/bin/python examples/offline_demo.py    # calibrate, normal run, runaway run
 .venv/bin/streamlit run dashboard/app.py     # dashboard; simulated mode needs no key
 ```
@@ -287,11 +287,15 @@ ratios (37 calibration runs) in `calibration_archive` and tagged existing
 samples with their task type. No sample was deleted. Calibration restarts
 at zero: High equals the Ceiling until a type has 9 new clean runs.
 
-**Stale call counts (file_qa, web_calc).** Step-only binding removed the
-calculator detours, so file and search steps now take 2 calls where the
-2026-10-17 history says 3 (11 of 13 file_qa file steps, 22 of 24 web_calc
-search steps). Until new samples outnumber them, Expected for those two
-types runs high (live file_qa check: 0.62; 0.98 when re-priced with 2 calls).
+**file_qa and web_calc are re-warming (2026-10-20).** Step-only binding
+removed the calculator detours, so file and search steps now take 2 calls
+where the 2026-10-17 history says 3 (11 of 13 file_qa file steps, 22 of 24
+web_calc search steps; a live file_qa check gave 0.62, and 0.98 when
+re-priced with 2 calls). `scripts/rewarm_2026_10_20.py` re-tagged those
+266 samples as `<type>@pre-2026-10-19` (kept, still in each tool's shared
+pool) and wrote a `rewarm` ledger event, so both types run as `warmup:`
+until they have 5 fresh samples of their own per metric. Warm-up ratios
+stay out of calibration.
 
 **Fresh clones have no demo database.** `atf_demo.db` is git-ignored, so in
 a fresh clone the dashboard's simulated mode starts from an empty registry
