@@ -465,3 +465,30 @@ def test_rewarm_script_retags_once_and_writes_the_ledger_event(tmp_path):
     assert reg.stats("file_reader").median["calls_per_step"] == 3      # still in the shared pool
     events = [e for e in read_ledger(ledger) if e.get("event") == "rewarm"]
     assert len(events) == 1 and events[0]["types"] == ["file_qa", "web_calc"]
+
+
+def test_report_counts_only_runs_after_the_last_reset(tmp_path):
+    reg = Registry(tmp_path / "r.db")
+    old = {"event": "run", "task_type": "web_fact", "label": "web_fact", "outcome": "completed",
+           "clean": True, "spent": 2000, "expected": 4000, "high": 9000, "high_is_fallback": False, "ts": 100.0}
+    new = dict(old, spent=2000, expected=1950, ts=300.0)
+    reg.add_ratio("web_fact", "total", 0.5)
+    reg.conn.execute("UPDATE calibration SET created_at = 50")
+    reg.conn.commit()
+    reg.archive_calibration(before=150.0, reason="test")
+    reg.conn.execute("UPDATE calibration_archive SET archived_at = 200")
+    reg.conn.commit()
+    text = report([old, new, dict(new, ts=301.0)], reg)
+    assert "web_fact: 2 runs since" in text and "1 earlier runs not counted" in text
+    assert "median |actual-expected|/actual 2%" in text            # the old 50% error is gone
+    assert "median actual/expected 1.03" in text
+
+
+def test_report_window_also_starts_at_a_types_rewarm(tmp_path):
+    reg = Registry(tmp_path / "r.db")
+    run = {"event": "run", "task_type": "file_qa", "label": "file_qa", "outcome": "completed",
+           "clean": True, "spent": 1000, "expected": 1000, "high": 2000, "high_is_fallback": True}
+    ledger = [dict(run, ts=10.0, spent=3000), {"event": "rewarm", "types": ["file_qa"], "ts": 20.0},
+              dict(run, ts=30.0)]
+    text = report(ledger, reg)
+    assert "file_qa: 1 runs since" in text and "median |actual-expected|/actual 0%" in text

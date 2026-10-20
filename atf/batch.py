@@ -21,6 +21,7 @@ import json
 import statistics
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
@@ -207,15 +208,28 @@ def run_batch(agent: FirewalledAgent, reg: Registry, suite: dict[str, Any],
 
 
 # ---- report ----------------------------------------------------------------
+def last_calibration_reset(reg: Registry) -> float:
+    """When ratios were last archived (0 if never). Runs before it were priced
+    by an earlier Expected."""
+    row = reg.conn.execute("SELECT MAX(archived_at) FROM calibration_archive").fetchone()
+    return row[0] or 0.0
+
+
 def report(ledger: list[dict[str, Any]], reg: Registry, coverage: float = 0.9) -> str:
+    """Progress per task type. Accuracy and coverage count only runs priced by
+    the current Expected: after the last calibration reset and after the
+    type's last re-warm. Run counts cover the whole ledger."""
     runs = run_entries(ledger)
+    reset = last_calibration_reset(reg)
     lines = []
     for task_type in sorted({e["task_type"] for e in runs}):
         mine = [e for e in runs if e["task_type"] == task_type]
-        warm = [e for e in mine if e["label"].startswith(WARMUP_PREFIX)]
-        real = [e for e in mine if not e["label"].startswith(WARMUP_PREFIX)]
+        since = max(reset, last_rewarm(ledger, task_type))
+        current = [e for e in mine if e.get("ts", 0) > since]
+        warm = [e for e in current if e["label"].startswith(WARMUP_PREFIX)]
+        real = [e for e in current if not e["label"].startswith(WARMUP_PREFIX)]
         outcomes: dict[str, int] = {}
-        for e in mine:
+        for e in current:
             outcomes[e["outcome"]] = outcomes.get(e["outcome"], 0) + 1
         ratios = reg.ratios(task_type, "total")
         k = conformal_k(ratios, coverage)
@@ -223,15 +237,18 @@ def report(ledger: list[dict[str, Any]], reg: Registry, coverage: float = 0.9) -
         calibrated = [e for e in clean if not e["high_is_fallback"]]
         covered = sum(e["spent"] <= e["high"] for e in calibrated)
         errors = [abs(e["spent"] - e["expected"]) / e["spent"] for e in clean if e["spent"]]
+        bias = [e["spent"] / e["expected"] for e in clean if e["expected"]]
+        when = (f"since {datetime.fromtimestamp(since):%Y-%m-%d %H:%M}" if since else "all time")
         lines += [
-            f"{task_type}: {len(mine)} runs ({len(warm)} warm-up, {len(real)} calibration); "
-            f"outcomes {outcomes}",
+            f"{task_type}: {len(current)} runs {when} ({len(warm)} warm-up, {len(real)} calibration; "
+            f"{len(mine) - len(current)} earlier runs not counted); outcomes {outcomes}",
             f"  calibration ratios n={len(ratios)}  k={k if k is None else round(k, 3)}  "
             f"(High needs n>=9)",
             f"  coverage: {covered}/{len(calibrated)} clean runs with a calibrated High finished at "
             f"or under it" + ("" if calibrated else " (none yet)"),
-            f"  median |actual-expected|/actual on clean runs: "
-            f"{statistics.median(errors):.0%}" if errors else "  prediction error: no clean runs yet",
+            (f"  prediction on {len(errors)} clean runs: median |actual-expected|/actual "
+             f"{statistics.median(errors):.0%}, median actual/expected {statistics.median(bias):.2f}")
+            if errors else "  prediction error: no clean runs yet",
         ]
     drift = [e for e in ledger if e.get("event") == "drift"]
     if drift:
