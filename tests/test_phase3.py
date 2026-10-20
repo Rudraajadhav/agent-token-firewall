@@ -492,3 +492,23 @@ def test_report_window_also_starts_at_a_types_rewarm(tmp_path):
               dict(run, ts=30.0)]
     text = report(ledger, reg)
     assert "file_qa: 1 runs since" in text and "median |actual-expected|/actual 0%" in text
+
+
+def test_report_window_follows_each_types_own_reset(tmp_path):
+    reg = Registry(tmp_path / "r.db")
+    for t in ("web_fact", "web_calc"):
+        reg.add_ratio(t, "total", 1.0)
+    reg.conn.execute("UPDATE calibration SET created_at = 50"); reg.conn.commit()
+    reg.archive_calibration(before=60.0, reason="first", task_types=["web_fact", "web_calc"])
+    reg.conn.execute("UPDATE calibration_archive SET archived_at = 100"); reg.conn.commit()
+    reg.add_ratio("web_calc", "total", 1.0)
+    reg.conn.execute("UPDATE calibration SET created_at = 150"); reg.conn.commit()
+    reg.archive_calibration(before=160.0, reason="web_calc only", task_types=["web_calc"])
+    reg.conn.execute("UPDATE calibration_archive SET archived_at = 200 WHERE reason = 'web_calc only'")
+    reg.conn.commit()
+    run = {"event": "run", "outcome": "completed", "clean": True, "spent": 1000, "expected": 1000,
+           "high": 2000, "high_is_fallback": True, "ts": 150.0}
+    text = report([dict(run, task_type="web_fact", label="web_fact"),
+                   dict(run, task_type="web_calc", label="web_calc")], reg)
+    assert "web_fact: 1 runs since" in text          # its window still starts at its own reset
+    assert "web_calc: 0 runs since" in text          # web_calc was reset again later

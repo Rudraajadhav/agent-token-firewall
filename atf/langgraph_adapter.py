@@ -424,8 +424,9 @@ class FirewalledAgent:
                 EXECUTOR_SYSTEM, EXECUTOR_PROBE, [schema, "this tool only"], s_cache_path, sleep)
             for t, schema in zip(tools, tool_schemas)}
         measured = measure_overheads(llm_factory, s_cache_path, sleep)
-        longest_tool = max(self.tools, key=count_text)
-        step_template = count_text(STEP_PROMPT.format(step_id=9999, tool=longest_tool, desc=""))
+        # The longest empty step message any tool can produce (name + its hint).
+        step_template = max(count_text(self.step_message(
+            PlanStep(step_id=9999, tool=name, input_description=""))) for name in self.tools)
         # +2: tiktoken counts of concatenated strings can differ by a token at the joins.
         max_args = max(len(t.args) for t in tools)
         # Bounds, for the Ceiling.
@@ -441,9 +442,13 @@ class FirewalledAgent:
             final=self.msg_overhead + count_text(FINAL_PROMPT))
 
     def step_message(self, step: PlanStep) -> str:
-        """The instruction message the executor sends at the start of a step."""
-        return STEP_PROMPT.format(step_id=step.step_id, tool=step.tool,
+        """The instruction message the executor sends at the start of a step,
+        plus the tool's own `step_hint` if it has one (only file_reader does)."""
+        text = STEP_PROMPT.format(step_id=step.step_id, tool=step.tool,
                                   desc=cut(step.input_description, DESC_LIMIT))
+        tool = self.tools.get(step.tool)
+        hint = (getattr(tool, "metadata", None) or {}).get("step_hint")
+        return f"{text}\n{hint}" if hint else text
 
     def typical_step_overhead(self, step: PlanStep) -> int:
         return self.msg_overhead + count_text(self.step_message(step))
@@ -676,7 +681,7 @@ class _Run:
         # The description is cut so the step message stays within h_step.
         self.msgs.append(HumanMessage(self.a.step_message(step)))
         self._use_system(self.a.step_system(step))
-        total, outs, raw_tool, last_text, rejected = 0, [], 0, "", 0
+        total, outs, raw_tool, last_text, rejected, tool_calls = 0, [], 0, "", 0, 0
         try:
             for _ in range(self.fw.caps.max_calls_per_step):
                 max_out = self.fw.caps.max_output_tokens
@@ -703,6 +708,7 @@ class _Run:
                 # model adds t_j after every call, and it leaves no dangling
                 # tool call in the context.
                 raw_tool = max(raw_tool, self._run_tools(calls, step))
+                tool_calls += 1
         except HardCapReached:
             return {"outcome": "stopped_hard_cap"}
 
@@ -714,7 +720,7 @@ class _Run:
         self.report = self.fw.after_step(StepObservation(
             step_id=step.step_id, total_tokens=total, llm_output_tokens=outs,
             raw_tool_output_tokens=raw_tool, context_tokens=max(0, context),
-            rejected_calls=rejected))
+            rejected_calls=rejected, tool_calls=tool_calls))
         self.reports.append(self.report)
         self._emit("step", observation=self.fw.observations[-1], report=self.report)
         return {}

@@ -33,7 +33,7 @@ local virtual environment, `.venv`:
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev,langgraph,dashboard]"
-.venv/bin/pytest -q                          # 1106 tests, offline, no API key needed
+.venv/bin/pytest -q                          # 1124 tests, offline, no API key needed
 .venv/bin/python examples/offline_demo.py    # calibrate, normal run, runaway run
 .venv/bin/streamlit run dashboard/app.py     # dashboard; simulated mode needs no key
 ```
@@ -152,6 +152,18 @@ fw.record_final(output); fw.finish("completed")
    real output size, read from disk or from the per-input record kept in
    `tool_inputs`, instead of the median. Only Expected uses it; the Ceiling
    keeps the cap.
+15. **Statistics by position in the plan.** When a plan uses a tool more
+   than once, each use keeps its own statistics: in web_calc the first
+   search step looks up both cities (3 calls, ~680 tokens per search) and
+   the second needs no search (1 call). A metric uses the most specific pool
+   with 5 samples: same task type and position, same task type, the tool's
+   whole pool. Rows without a position count as the first.
+16. **Calls that returned tool output are recorded.** Expected used to
+   assume a step's last call is a summary (tool output on all calls but
+   one). When a step hits the call cap without summarising, every call
+   carries tool output; the registry now records how many did. It is used
+   only from a task type's own samples (5+), so one type's tool use never
+   changes another type's Expected; until then the old assumption applies.
 
 ## Phase 3: collecting data
 
@@ -296,6 +308,19 @@ re-priced with 2 calls). `scripts/rewarm_2026_10_20.py` re-tagged those
 pool) and wrote a `rewarm` ledger event, so both types run as `warmup:`
 until they have 5 fresh samples of their own per metric. Warm-up ratios
 stay out of calibration.
+
+**web_calc and file_qa were reset again on 2026-10-21** (decisions 15–16;
+`scripts/migrate_2026_10_21.py`): 35 ratios archived for those two types
+only, web_calc's search samples split by position (exactly, from their
+write order), and file_qa re-warmed. web_fact and direct kept their ratios;
+their prompts and Expected were shown to be byte-for-byte / number-for-number
+unchanged.
+
+**The file_reader step hint did not change behaviour (one live run).** A
+line "do not read the same file again" is added to file_reader steps only.
+In the live check the model still read `sales_2025.csv` three times; the
+cost is now priced correctly anyway (decision 16), at 0.99 once file_qa has
+its own samples.
 
 **Fresh clones have no demo database.** `atf_demo.db` is git-ignored, so in
 a fresh clone the dashboard's simulated mode starts from an empty registry

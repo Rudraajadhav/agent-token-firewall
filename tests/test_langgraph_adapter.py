@@ -524,3 +524,48 @@ def test_paths_outside_the_data_folder_are_never_sized(reg, tmp_path):
     agent, _, _ = make(reg, tmp_path, [], tools=(make_file_reader(tmp_path / "data"),))
     step = PlanStep(step_id=1, tool="file_reader", input_description="Read ../secret.txt")
     assert agent.tool_output_hint(step, "") is None
+
+
+# ---- 2026-10-21: tool-call counting and the file_reader step hint -----------
+def test_steps_report_how_many_calls_ran_a_tool(reg, tmp_path):
+    script = [("plan", [("small", "a", True), ("small", "b", True)]),
+              ("tool", "small", {"query": "1"}, 20), ("tool", "small", {"query": "2"}, 20),
+              ("tool", "small", {"query": "3"}, 20),                       # step 1: cap, no summary
+              ("tool", "small", {"query": "4"}, 20), ("text", "ok", 10),   # step 2: 1 tool + summary
+              ("text", "Answer.", 10)]
+    agent, p, _ = make(reg, tmp_path, script)
+    r = agent.run("Do it.", budget=50_000, task_type="t")
+    assert [o.tool_calls for o in r.firewall.observations] == [3, 1]
+    assert reg._recent("small", "tool_calls_per_step") == [1, 3]
+
+
+def test_only_tools_with_a_step_hint_get_it(reg, tmp_path):
+    from atf.demo_tools import make_file_reader
+    reader = make_file_reader(tmp_path)
+    agent, _, _ = make(reg, tmp_path, [], tools=(small, reader))
+    plain = agent.step_message(PlanStep(step_id=1, tool="small", input_description="look"))
+    hinted = agent.step_message(PlanStep(step_id=1, tool="file_reader", input_description="Read a.csv"))
+    assert plain == "Step 1: use the small tool to look"                      # unchanged wording
+    assert hinted.startswith("Step 1: use the file_reader tool to Read a.csv\n")
+    assert "Do not read the same file again" in hinted
+    hint_tokens = count_text(hinted) - count_text("Step 1: use the file_reader tool to Read a.csv")
+    assert agent.overhead.step >= agent.typical_step_overhead(
+        PlanStep(step_id=9999, tool="file_reader", input_description="x" * 400)) > hint_tokens
+
+
+@pytest.mark.parametrize("n_steps", [1, 3])
+def test_ceiling_holds_at_the_caps_with_a_hinted_tool(reg, tmp_path, n_steps):
+    from atf.demo_tools import make_file_reader
+    data = tmp_path / "d"
+    data.mkdir()
+    (data / "f.csv").write_text("v\n" + "\n".join(str(i) for i in range(4000)))
+    reader = make_file_reader(data)
+    script = [("plan", [("file_reader", "Read f.csv " + "d " * 300, True) for _ in range(n_steps)])]
+    for _ in range(n_steps):
+        script += [("tool", "file_reader", {"path": "f.csv"}, 10**6)] * CAPS.max_calls_per_step
+    script.append(("text", "y " * 115, 10**6))
+    keep_going = lambda rep: next(o for o in rep.options if o.kind == "continue")
+    agent, p, _ = make(reg, tmp_path, script, tools=(reader,), on_pause=keep_going)
+    r = agent.run("Read f.csv", budget=10**7, task_type="t")
+    assert r.outcome == "completed" and not r.margin_violations
+    assert r.first_report.ceiling_total >= r.spent

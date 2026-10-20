@@ -54,6 +54,8 @@ class StepObservation:
     rejected_calls: int = 0         # calls the provider rejected: charged at worst case in
                                     # total_tokens, but their output is unknown, so it is
                                     # never recorded as an llm_output sample
+    tool_calls: int | None = None   # calls whose reply ran a tool (returned tool output);
+                                    # None = not reported
 
     @property
     def calls(self) -> int:
@@ -140,7 +142,8 @@ class TokenFirewall:
         pending = self._pending()
         exp = estimate_expected(pending, self.caps, self.reg, self.S, self.Q, self.C,
                                 self.typical_overhead, self.S_final, self._step_overhead_fn,
-                                self.context, self._hint_fn, self._step_system_fn)
+                                self.context, self._hint_fn, self._step_system_fn,
+                                self._occurrence)
         ceil = estimate_ceiling(pending, self.caps, self.S, self.Q, self.C, self.overhead,
                                 self.S_final, self._step_system_fn)
         kind = "total" if not self._started else "remaining"
@@ -237,7 +240,8 @@ class TokenFirewall:
         if predicted and obs.total_tokens > 1.5 * predicted:
             reason = (f"Step {obs.step_id} used {obs.total_tokens:,} tokens "
                       f"vs {predicted:,} expected")
-            usual = self._usual_calls(tool)
+            step = next((s for s in self.steps if s.step_id == obs.step_id), None)
+            usual = None if step is None else self._usual_calls(step)
             if usual is not None and obs.calls > usual:
                 reason += f" ({obs.calls} LLM calls vs usually {usual:g}, possible retry)"
             if obs.raw_tool_output_tokens > self.caps.tool_output_limit:
@@ -250,16 +254,21 @@ class TokenFirewall:
                           obs.total_tokens, self.spent, report.high_total, report.decision.value)
         return report
 
+    def _occurrence(self, step: PlanStep) -> int:
+        """The step's position among the plan's steps using the same tool
+        (1 for the first web_search, 2 for the second, ...)."""
+        return sum(1 for s in self.steps if s.tool == step.tool and s.step_id <= step.step_id)
+
     def _S_of(self, step: PlanStep) -> int:
         return self.S if self._step_system_fn is None else self._step_system_fn(step)
 
-    def _usual_calls(self, tool: str) -> float | None:
+    def _usual_calls(self, step: PlanStep) -> float | None:
         """Registry median of LLM calls per step for `tool`, or None with no
         data. A step is only called a possible retry when it made more calls
         than this: a normal step can need several (a tool call, then a
         summary). The registry holds earlier runs only, so this run's own
         steps never shift the median it is compared with."""
-        st = self.reg.stats(tool, self.context)
+        st = self.reg.stats(step.tool, self.context, self._occurrence(step))
         if st is None:
             return None
         return st.median.get("calls_per_step")
@@ -302,15 +311,18 @@ class TokenFirewall:
         """Log the run and feed the registry (after the run, so each run's
         Expected was computed from a registry that did not contain it)."""
         self.reg.finish_run(self.run_id, self.spent, outcome)
-        tools = {s.step_id: s.tool for s in self.steps}
+        steps = {s.step_id: s for s in self.steps}
         for o in self.observations:
-            tool = tools.get(o.step_id)
-            if tool is None:
+            step = steps.get(o.step_id)
+            if step is None:
                 continue
-            self.reg.add_sample(tool, "calls_per_step", o.calls, self.context)
-            self.reg.add_sample(tool, "tool_output_tokens", o.raw_tool_output_tokens, self.context)
+            tool, occ = step.tool, self._occurrence(step)
+            self.reg.add_sample(tool, "calls_per_step", o.calls, self.context, occ)
+            self.reg.add_sample(tool, "tool_output_tokens", o.raw_tool_output_tokens, self.context, occ)
             for out in o.llm_output_tokens:
-                self.reg.add_sample(tool, "llm_output_tokens", out, self.context)
+                self.reg.add_sample(tool, "llm_output_tokens", out, self.context, occ)
+            if o.tool_calls is not None:
+                self.reg.add_sample(tool, "tool_calls_per_step", o.tool_calls, self.context, occ)
         if self.final_output is not None:
             self.reg.add_sample(FINAL, "llm_output_tokens", self.final_output, self.context)
 

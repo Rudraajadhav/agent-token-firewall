@@ -208,10 +208,11 @@ def run_batch(agent: FirewalledAgent, reg: Registry, suite: dict[str, Any],
 
 
 # ---- report ----------------------------------------------------------------
-def last_calibration_reset(reg: Registry) -> float:
-    """When ratios were last archived (0 if never). Runs before it were priced
-    by an earlier Expected."""
-    row = reg.conn.execute("SELECT MAX(archived_at) FROM calibration_archive").fetchone()
+def last_calibration_reset(reg: Registry, task_type: str) -> float:
+    """When this type's ratios were last archived (0 if never). Its runs
+    before that were priced by an earlier Expected. Resets can be per type."""
+    row = reg.conn.execute("SELECT MAX(archived_at) FROM calibration_archive WHERE task_type IN (?, ?)",
+                           (task_type, WARMUP_PREFIX + task_type)).fetchone()
     return row[0] or 0.0
 
 
@@ -220,11 +221,10 @@ def report(ledger: list[dict[str, Any]], reg: Registry, coverage: float = 0.9) -
     the current Expected: after the last calibration reset and after the
     type's last re-warm. Run counts cover the whole ledger."""
     runs = run_entries(ledger)
-    reset = last_calibration_reset(reg)
     lines = []
     for task_type in sorted({e["task_type"] for e in runs}):
         mine = [e for e in runs if e["task_type"] == task_type]
-        since = max(reset, last_rewarm(ledger, task_type))
+        since = max(last_calibration_reset(reg, task_type), last_rewarm(ledger, task_type))
         current = [e for e in mine if e.get("ts", 0) > since]
         warm = [e for e in current if e["label"].startswith(WARMUP_PREFIX)]
         real = [e for e in current if not e["label"].startswith(WARMUP_PREFIX)]

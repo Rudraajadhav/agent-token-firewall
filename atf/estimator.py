@@ -23,8 +23,10 @@ upper bound: every call may add a full tool output.
 
 Expected is the typical cost: registry medians, typical overheads (each
 step's real instruction size, the median per-call overhead), and tool output
-only on the calls that use a tool. A step's last call is usually the summary
-that ends it, so a step of c calls adds tool output max(1, c - 1) times.
+only on the calls that use a tool: the registry's median of calls that
+returned tool output when it has one, otherwise max(1, c - 1) (a step's last
+call is usually the summary that ends it; a step that hits the call cap
+without summarising is why the recorded number is preferred).
 Every typical value is at most its Ceiling counterpart, so Expected <= Ceiling.
 
 Per-step refinements (all optional, all used by the LangGraph adapter):
@@ -101,6 +103,7 @@ def simulate(params: list[StepParams], S: int, Q: int, C: int, final_output: int
 
 StepFn = Callable[[PlanStep], int]
 HintFn = Callable[[PlanStep], "int | None"]
+OccurrenceFn = Callable[[PlanStep], int]
 
 
 def ceiling_params(steps: list[PlanStep], caps: Caps,
@@ -114,7 +117,8 @@ def ceiling_params(steps: list[PlanStep], caps: Caps,
 def expected_params(steps: list[PlanStep], caps: Caps, registry: Registry,
                     step_overhead_fn: StepFn | None = None, context: str | None = None,
                     tool_output_hint_fn: HintFn | None = None,
-                    step_system_fn: StepFn | None = None
+                    step_system_fn: StepFn | None = None,
+                    occurrence_fn: OccurrenceFn | None = None
                     ) -> tuple[list[StepParams], list[str]]:
     """Median-based parameters, clamped to caps.
 
@@ -126,7 +130,8 @@ def expected_params(steps: list[PlanStep], caps: Caps, registry: Registry,
     """
     params, low_conf = [], []
     for s in steps:
-        st = registry.stats(s.tool, context)
+        occurrence = None if occurrence_fn is None else occurrence_fn(s)
+        st = registry.stats(s.tool, context, occurrence)
         step_oh = None if step_overhead_fn is None else step_overhead_fn(s)
         system = None if step_system_fn is None else step_system_fn(s)
         hint = None if tool_output_hint_fn is None else tool_output_hint_fn(s)
@@ -145,12 +150,14 @@ def expected_params(steps: list[PlanStep], caps: Caps, registry: Registry,
         calls = median_or_cap("calls_per_step", caps.max_calls_per_step, lo=1)
         tool_output = median_or_cap("tool_output_tokens", caps.tool_output_limit) if hint is None \
             else min(caps.tool_output_limit, max(0, hint))
+        tool_calls = max(1, calls - 1) if "tool_calls_per_step" not in m \
+            else min(calls, max(0, round(m["tool_calls_per_step"])))
         params.append(StepParams(
             tool=s.tool,
             calls=calls,
             tool_output=tool_output,
             llm_output=median_or_cap("llm_output_tokens", caps.max_output_tokens),
-            tool_calls=max(1, calls - 1),
+            tool_calls=tool_calls,
             step_overhead=step_oh,
             system=system,
         ))
@@ -170,11 +177,12 @@ def estimate_expected(steps: list[PlanStep], caps: Caps, registry: Registry,
                       S_final: int | None = None,
                       step_overhead_fn: StepFn | None = None, context: str | None = None,
                       tool_output_hint_fn: HintFn | None = None,
-                      step_system_fn: StepFn | None = None) -> Estimate:
+                      step_system_fn: StepFn | None = None,
+                      occurrence_fn: OccurrenceFn | None = None) -> Estimate:
     """`overhead` here is the *typical* overhead; `step_overhead_fn(step)`
     gives a step's real h_step (both must not exceed the Ceiling's bounds)."""
     params, low_conf = expected_params(steps, caps, registry, step_overhead_fn, context,
-                                       tool_output_hint_fn, step_system_fn)
+                                       tool_output_hint_fn, step_system_fn, occurrence_fn)
     final_out, has_final_data = final_output_expected(caps, registry, context)
     est = simulate(params, S, Q, C, final_out, overhead, S_final)
     est.low_confidence_tools = low_conf + ([] if has_final_data else [FINAL])

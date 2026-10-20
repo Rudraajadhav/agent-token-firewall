@@ -6,6 +6,12 @@ never crosses its token budget.
 
 ## Hard rules
 
+- **The cost model is frozen for Phase 3 (since 2026-10-21).** No further changes to
+  Expected, High or the Ceiling (estimator, registry statistics, calibration, overhead
+  terms, or the prompts the agent sends) until Phase 3 data collection is done. Every
+  such change forces a calibration reset. Bugs that break the hard cap are the only
+  exception, and still need the owner's approval.
+
 - **Costs are in tokens only.** No dollars, prices or per-model rates anywhere.
 - **No LLM inside the firewall.** Everything in `atf/` except the adapter is
   arithmetic on registry numbers. LLMs exist only in the agent being guarded
@@ -62,8 +68,10 @@ a step is called a "possible retry" only when it made more LLM calls than the
 registry median for its tool (no data: never); Expected uses typical overheads, tool
 output only on the calls that use a tool, and S_final (no tool schemas) for the final
 call, while the Ceiling keeps the bounds; rejected calls never become registry samples;
-statistics are per task type (5+ samples, else the tool's pool); each step binds only its
-own tool and uses its own measured S; known deterministic inputs (files) are priced exactly.
+statistics are per task type (5+ samples, else the tool's pool) and per position when a plan
+repeats a tool; each step binds only its own tool and uses its own measured S; known
+deterministic inputs (files) are priced exactly; `tool_calls_per_step` (calls that returned
+tool output) replaces the "all but the last call" assumption, from a type's own samples only.
 
 ## Groq facts (from `spikes/phase2_assumptions.py`)
 
@@ -94,7 +102,7 @@ own tool and uses its own measured S; known deterministic inputs (files) are pri
 
 ```bash
 .venv/bin/pip install -e ".[dev,langgraph]"
-.venv/bin/pytest -q                       # 1106 tests, must stay green
+.venv/bin/pytest -q                       # 1124 tests, must stay green
 .venv/bin/python examples/offline_demo.py
 ```
 
@@ -104,6 +112,9 @@ own tool and uses its own measured S; known deterministic inputs (files) are pri
   its whole budget fits. web_calc's budget is 30,000 (suite.json), others 20,000.
 - Calibration was reset on 2026-10-19 (`scripts/migrate_2026_10_19.py`, applied; ratios in
   `calibration_archive`). Any future change to Expected needs the same kind of reset.
+- 2026-10-21: web_calc and file_qa reset (35 ratios, `scripts/migrate_2026_10_21.py`, applied);
+  file_qa re-warmed; web_fact and direct kept their calibration (prompts and Expected proven
+  unchanged). file_reader steps carry a "don't re-read" hint (tool metadata `step_hint`).
 - Warm-up ends when a type has 5 samples *of its own* per metric. A `rewarm` ledger event
   restarts a type's warm-up (used 2026-10-20 for file_qa and web_calc, whose pre-binding
   samples were re-tagged `<type>@pre-2026-10-19` by `scripts/rewarm_2026_10_20.py`).

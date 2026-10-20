@@ -36,6 +36,8 @@ def seed_registry(reg, rng):
             reg.add_sample(tool, "calls_per_step", rng.randint(1, 9))
             reg.add_sample(tool, "tool_output_tokens", rng.randint(0, 9000))
             reg.add_sample(tool, "llm_output_tokens", rng.randint(0, 900))
+            if rng.random() < 0.5:                # the optional calls-that-ran-a-tool metric
+                reg.add_sample(tool, "tool_calls_per_step", rng.randint(0, 9))
     for _ in range(rng.randint(0, 12)):
         reg.add_sample(FINAL, "llm_output_tokens", rng.randint(0, 900))
     for kind in ("total", "remaining"):
