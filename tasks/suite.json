@@ -202,6 +202,46 @@
     {
      "id": "file_qa-048",
      "task": "Read sales.csv and compute the total units sold in the west region."
+    },
+    {
+     "id": "file_qa-049",
+     "task": "Read logs/server.log and count the WARN lines for the api service."
+    },
+    {
+     "id": "file_qa-050",
+     "task": "Read logs/server.log and count the WARN lines for the auth service."
+    },
+    {
+     "id": "file_qa-051",
+     "task": "Read logs/server.log and count the WARN lines for the payments service."
+    },
+    {
+     "id": "file_qa-052",
+     "task": "Read logs/server.log and count the WARN lines for the search service."
+    },
+    {
+     "id": "file_qa-053",
+     "task": "Read logs/server.log and count the WARN lines for the worker service."
+    },
+    {
+     "id": "file_qa-054",
+     "task": "Read support_tickets.csv and count the high-priority tickets that are closed."
+    },
+    {
+     "id": "file_qa-055",
+     "task": "Read support_tickets.csv and count the medium-priority tickets that are closed."
+    },
+    {
+     "id": "file_qa-056",
+     "task": "Read support_tickets.csv and count the low-priority tickets that are closed."
+    },
+    {
+     "id": "file_qa-057",
+     "task": "Read support_tickets.csv and count the high-priority tickets that are pending."
+    },
+    {
+     "id": "file_qa-058",
+     "task": "Read support_tickets.csv and count the medium-priority tickets that are pending."
     }
    ]
   },
@@ -579,6 +619,38 @@
     {
      "id": "web_calc-044",
      "task": "Search the web for the populations of Berlin and Seoul, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-045",
+     "task": "Search the web for the populations of Manila and Tokyo, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-046",
+     "task": "Search the web for the populations of Mumbai and Seoul, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-047",
+     "task": "Search the web for the populations of Istanbul and Berlin, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-048",
+     "task": "Search the web for the populations of Bogotá and Chicago, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-049",
+     "task": "Search the web for the populations of Bangkok and Cairo, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-050",
+     "task": "Search the web for the populations of Nairobi and Jakarta, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-051",
+     "task": "Search the web for the populations of Madrid and Toronto, then compute the ratio of the first to the second."
+    },
+    {
+     "id": "web_calc-052",
+     "task": "Search the web for the populations of Toronto and Lima, then compute the ratio of the first to the second."
     }
    ]
   },

@@ -3,6 +3,9 @@
 Variants are shuffled within each type (fixed seed) so early runs already
 cover the spread of each type. Calibration assumes later tasks resemble
 these, so keep new tasks within the same templates.
+
+Variants added later are appended after the shuffled list (ADDITIONS), with
+ids continuing from the last one, so existing ids never change.
 """
 import json
 import random
@@ -72,6 +75,41 @@ def direct() -> list[str]:
     return [f"Explain {c} in two sentences." for c in concepts]
 
 
+def web_calc_pairs() -> list[tuple[str, str]]:
+    """The 45 city pairs of web_calc(), in the same order."""
+    return [tuple(t.split("populations of ")[1].split(", then")[0].split(" and ")) for t in web_calc()]
+
+
+# 2026-11-22: more variants so file_qa and web_calc can reach 30 calibration
+# runs (the suite would run out at ~22 and ~25). Same templates and data.
+def extra_file_qa() -> list[str]:
+    t = [f"Read logs/server.log and count the WARN lines for the {s} service."
+         for s in ("api", "auth", "payments", "search", "worker")]
+    t += [f"Read support_tickets.csv and count the {p}-priority tickets that are closed."
+          for p in ("high", "medium", "low")]
+    t += [f"Read support_tickets.csv and count the {p}-priority tickets that are pending."
+          for p in ("high", "medium")]
+    return t
+
+
+def extra_web_calc() -> list[str]:
+    cities = ["Tokyo", "Paris", "Lagos", "Mumbai", "Berlin", "São Paulo", "Toronto", "Cairo",
+              "Sydney", "Seoul", "Madrid", "Nairobi", "Jakarta", "Lima", "Istanbul", "Bangkok",
+              "Chicago", "Rome", "Manila", "Bogotá"]
+    used = set(web_calc_pairs())
+    rng = random.Random("web_calc extra 2026-11-22")
+    pairs: list[tuple[str, str]] = []
+    while len(pairs) < 8:
+        a, b = rng.sample(cities, 2)
+        if (a, b) not in used and (a, b) not in pairs:
+            pairs.append((a, b))
+    return [f"Search the web for the populations of {a} and {b}, then compute the ratio of "
+            f"the first to the second." for a, b in pairs]
+
+
+ADDITIONS = {"file_qa": extra_file_qa, "web_calc": extra_web_calc}
+
+
 def main() -> None:
     types = {   # name: (tasks, tools expected, token budget per run)
         "file_qa": (file_qa(), ["file_reader"], 20_000),
@@ -87,6 +125,10 @@ def main() -> None:
             "budget": budget,
             "variants": [{"id": f"{name}-{i:03d}", "task": t} for i, t in enumerate(tasks)],
         }
+        if name in ADDITIONS:                     # appended, never shuffled in
+            variants = suite["types"][name]["variants"]
+            variants += [{"id": f"{name}-{len(variants) + i:03d}", "task": t}
+                         for i, t in enumerate(ADDITIONS[name]())]
     out = ROOT / "tasks" / "suite.json"
     out.parent.mkdir(exist_ok=True)
     out.write_text(json.dumps(suite, indent=1, ensure_ascii=False))
