@@ -34,10 +34,15 @@ def current_clean(runs: list[dict[str, Any]], since: dict[str, float]) -> list[d
             and e.get("ts", 0) > since.get(e["task_type"], 0.0)]
 
 
+def planned(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Runs whose planner returned a plan, so they have Expected, High and Ceiling."""
+    return [e for e in started(runs) if e.get("high") is not None]
+
+
 def calibrated(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Runs whose High came from calibration ratios. Before a type has enough
     ratios, High falls back to the Ceiling (cold start)."""
-    return [e for e in runs if not e["high_is_fallback"]]
+    return [e for e in planned(runs) if not e["high_is_fallback"]]
 
 
 def by_type(runs: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
@@ -165,6 +170,7 @@ class Guarantees:
     over_ceiling: list[str]          # clean runs with spent > Ceiling at the plan
     clean_runs: int
     margin_violations: int           # calls whose real input exceeded the estimate checked
+    hard_cap_stops: list[str] = field(default_factory=list)   # stopped before crossing
 
 
 def guarantees(runs: list[dict[str, Any]], steps: dict[str, list[dict[str, Any]]]) -> Guarantees:
@@ -174,7 +180,8 @@ def guarantees(runs: list[dict[str, Any]], steps: dict[str, list[dict[str, Any]]
     clean = [e for e in rs if e.get("clean")]
     return Guarantees(len(rs), [e["variant"] for e in rs if e["spent"] > e["budget"]], over_steps,
                       [e["variant"] for e in clean if e["spent"] > e["ceiling"]], len(clean),
-                      sum(e.get("margin_violations") or 0 for e in rs))
+                      sum(e.get("margin_violations") or 0 for e in rs),
+                      [e["variant"] for e in rs if e["outcome"] == "stopped_hard_cap"])
 
 
 # ---- Q4 (logged runs): pauses at the real budget -----------------------------
@@ -204,7 +211,7 @@ def pauses(runs: list[dict[str, Any]], steps: dict[str, list[dict[str, Any]]]) -
 def cold_start_pauses(runs: list[dict[str, Any]]) -> tuple[int, int]:
     """(runs whose fallback High, the Ceiling, was over budget at the plan; runs
     with a fallback High)."""
-    cold = [e for e in started(runs) if e["high_is_fallback"]]
+    cold = [e for e in planned(runs) if e["high_is_fallback"]]
     return sum(e["high"] > e["budget"] for e in cold), len(cold)
 
 
@@ -285,6 +292,11 @@ def replay_summary(clean: list[dict[str, Any]], steps: dict[str, list[dict[str, 
 
 
 # ---- notes -------------------------------------------------------------------
+def planning_failures(runs: list[dict[str, Any]]) -> list[str]:
+    """Runs whose planner never returned a valid plan (no prediction was made)."""
+    return [e["variant"] for e in started(runs) if e["outcome"] == "planning_failed"]
+
+
 def unusable_answers(runs: list[dict[str, Any]]) -> list[str]:
     """Completed runs whose answer is the executor's REPLAN marker, not an answer."""
     return [e["variant"] for e in started(runs)
@@ -322,6 +334,7 @@ def render(runs: list[dict[str, Any]], steps: dict[str, list[dict[str, Any]]],
         f"| Steps whose running spend passed the budget | {len(g.steps_over_budget)} |",
         f"| Clean runs that spent more than the Ceiling at the plan | {len(g.over_ceiling)} of {g.clean_runs} ({_list(g.over_ceiling)}) |",
         f"| Calls whose real input exceeded the estimate the hard cap checked | {g.margin_violations} |",
+        f"| Runs the hard cap stopped before they could cross the budget | {len(g.hard_cap_stops)} ({_list(g.hard_cap_stops)}) |",
         "",
         "## 1. How accurate is Expected?",
         "",
@@ -393,6 +406,8 @@ def render(runs: list[dict[str, Any]], steps: dict[str, list[dict[str, Any]]],
           "", "## Notes", "",
           f"- Completed runs whose final answer was the word REPLAN (cost data valid, answer unusable): "
           f"{_list(unusable_answers(runs))}. Answer quality is not scored.",
+          f"- Runs whose planner never returned a valid plan (spend counted, no prediction): "
+          f"{_list(planning_failures(runs))}.",
           "- Live runaway runs (oversized tool output, fan-out, under-sized budget) are not in this "
           "report yet.", ""]
     return "\n".join(L)

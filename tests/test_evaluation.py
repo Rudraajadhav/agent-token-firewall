@@ -124,6 +124,17 @@ def test_pauses_split_cold_start_from_calibrated():
     assert cold_start_pauses([cold, paused]) == (1, 1)
 
 
+def test_planning_failures_have_no_prediction_and_are_skipped():
+    failed = dict(run("pf", 2_804, None, None, outcome="planning_failed", clean=False),
+                  high_is_fallback=None, ceiling=None)
+    stopped = run("hc", 16_309, 16_000, 18_000, outcome="stopped_hard_cap", clean=False)
+    assert calibrated([failed]) == [] and cold_start_pauses([failed]) == (0, 0)
+    assert pauses([failed], {}) == []
+    assert guarantees([failed, stopped], {}).hard_cap_stops == ["hc"]
+    text = render([failed, stopped, BLOWUP], BLOWUP_STEPS, {}, "now")
+    assert "pf" in text and "hc" in text
+
+
 def test_replan_answers_are_flagged():
     assert unusable_answers([run("x", 1, 1, 1, answer=" replan "), run("y", 1, 1, 1)]) == ["x"]
 
