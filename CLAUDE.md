@@ -147,6 +147,6 @@ reasoning-token bias remains); rejected calls are charged at worst case but logg
 
 ## Phases
 
-1 core (done) · 2 LangGraph adapter with Groq (done) · 3 cold start (tooling done, collecting) ·
+1 core (done) · 2 LangGraph adapter with Groq (done) · 3 cold start (done 2026-11-26: suite finished, 202 runs) ·
 4 dashboard (done: `.venv/bin/streamlit run dashboard/app.py`) · 5 evaluation (started:
 `atf/evaluation.py`, `scripts/evaluate.py`; plan and decisions in `docs/phase5-plan.md`).
