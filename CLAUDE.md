@@ -102,9 +102,11 @@ tool output) replaces the "all but the last call" assumption, from a type's own 
 
 ```bash
 .venv/bin/pip install -e ".[dev,langgraph]"
-.venv/bin/pytest -q                       # 1141 tests, must stay green
+.venv/bin/pytest -q                       # 1146 tests, must stay green
 .venv/bin/python examples/offline_demo.py
 .venv/bin/python scripts/evaluate.py      # Phase 5 report -> docs/evaluation.md (read-only)
+.venv/bin/python scripts/runaway_runs.py  # live runaway runs (--plan: list only); ~150 requests,
+                                          # fresh atf.db snapshot per run -> runs/runaway.jsonl
 ```
 
 ## Phase 3 data collection

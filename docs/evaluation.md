@@ -1,6 +1,6 @@
 # Evaluation results
 
-Generated 2026-11-27 08:39 by `scripts/evaluate.py` from `runs/ledger.jsonl` and `atf.db` (read-only). Method and caveats: `docs/phase5-plan.md`. Model: openai/gpt-oss-20b on Groq.
+Generated 2026-11-27 09:27 by `scripts/evaluate.py` from `runs/ledger.jsonl` and `atf.db` (read-only). Method and caveats: `docs/phase5-plan.md`. Model: openai/gpt-oss-20b on Groq.
 
 Runs logged: 202. Clean calibration runs priced by the current cost model (question 1): 122; of these, with a calibrated High (questions 2 and 5): 86.
 
@@ -74,6 +74,10 @@ Checkpoints whose High projection went over the run's real budget. Every logged 
 | web_calc-046 | step 4 | 10,470 | 38,242 | 19,856 (66% of budget) | 30,000 |
 | web_calc-047 | step 2 | 10,485 | 30,832 | 22,186 (74% of budget) | 30,000 |
 
+### Live runaway runs
+
+Not run yet (`scripts/runaway_runs.py`).
+
 ## 5. Firewall vs a reactive cutoff (replay)
 
 Each clean run with a calibrated High replayed with its budget set to a fraction of what it really cost. The reactive cutoff checks spend after planning, each step and the final answer; checking after every call would overshoot less, so read its overshoot as an upper bound. The firewall never overshoots: it warns at a checkpoint whose High projection exceeds the budget, or its hard cap stops the run before the call that could cross it.
@@ -92,4 +96,3 @@ Below 1.00 every run is a runaway for its budget, so a warning there is a catch.
 
 - Completed runs whose final answer was the word REPLAN (cost data valid, answer unusable): web_calc-041. Answer quality is not scored.
 - Runs whose planner never returned a valid plan (spend counted, no prediction): file_qa-050, file_qa-051, file_qa-052.
-- Live runaway runs (oversized tool output, fan-out, under-sized budget) are not in this report yet.

@@ -12,3 +12,4 @@ __pycache__/
 !atf.db.seeded.json
 runs/*
 !runs/ledger.jsonl
+!runs/runaway.jsonl

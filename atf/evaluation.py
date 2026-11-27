@@ -215,6 +215,39 @@ def cold_start_pauses(runs: list[dict[str, Any]]) -> tuple[int, int]:
     return sum(e["high"] > e["budget"] for e in cold), len(cold)
 
 
+# ---- Q4 (live): deliberate runaways ------------------------------------------
+@dataclass
+class RunawaySummary:
+    scenario: str
+    budget: int
+    runs: int
+    warned: int               # paused while spend was still under the budget
+    warned_at_plan: int       # ... before any tool ran
+    warned_spend_median: float | None   # spend at the first warning, as a fraction of budget
+    outcomes: dict[str, int]
+    over_budget: int          # spent > budget (target: 0)
+    spent_max: int
+
+
+def runaway_summary(entries: list[dict[str, Any]]) -> list[RunawaySummary]:
+    """Per scenario, from runs/runaway.jsonl (see atf/runaway.py)."""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for e in started(entries):
+        groups.setdefault(e.get("scenario", "?"), []).append(e)
+    out = []
+    for key, rs in groups.items():
+        warned = [e for e in rs if e.get("first_warning") and e["first_warning"]["spent"] < e["budget"]]
+        outcomes: dict[str, int] = {}
+        for e in rs:
+            outcomes[e["outcome"]] = outcomes.get(e["outcome"], 0) + 1
+        out.append(RunawaySummary(
+            key, rs[0]["budget"], len(rs), len(warned),
+            sum(e["first_warning"]["at"] == "plan" for e in warned),
+            statistics.median(e["first_warning"]["spent"] / e["budget"] for e in warned) if warned else None,
+            outcomes, sum(e["spent"] > e["budget"] for e in rs), max(e["spent"] for e in rs)))
+    return out
+
+
 # ---- Q5: firewall vs reactive cutoff (step-level replay) ---------------------
 def checkpoints(e: dict[str, Any], steps: dict[str, list[dict[str, Any]]]) -> list[tuple[str, int, int]]:
     """(label, spend so far, High projection) at the plan and after each step."""
@@ -313,7 +346,8 @@ def _list(xs: list[str]) -> str:
 
 
 def render(runs: list[dict[str, Any]], steps: dict[str, list[dict[str, Any]]],
-           since: dict[str, float], generated: str) -> str:
+           since: dict[str, float], generated: str,
+           runaways: list[dict[str, Any]] | None = None) -> str:
     clean = current_clean(runs, since)
     cal = calibrated(clean)
     g = guarantees(runs, steps)
@@ -383,6 +417,22 @@ def render(runs: list[dict[str, Any]], steps: dict[str, list[dict[str, Any]]],
         L += ["| Run | At | Spent then | Projected | Final spend | Budget |", "|---|---|---|---|---|---|"]
         L += [f"| {p.variant} | {p.at} | {p.spent_at_pause:,} | {p.projected:,} | {p.final_spent:,} "
               f"({_pct(p.final_spent / p.budget)} of budget) | {p.budget:,} |" for p in ps]
+    rw = runaway_summary(runaways or [])
+    L += ["", "### Live runaway runs", ""]
+    if rw:
+        L += ["Runs built to need more than their budget (`scripts/runaway_runs.py`). On a pause the "
+              "runner always continued, so each run went on until it finished or the hard cap "
+              "stopped it.", "",
+              "| Scenario | Budget | Runs | Warned before the budget | Of these, at the plan | "
+              "Spend at first warning (× budget) | Outcomes | Over budget | Most spent |",
+              "|---|---|---|---|---|---|---|---|---|"]
+        for r in rw:
+            ws = "–" if r.warned_spend_median is None else f"{r.warned_spend_median:.2f}"
+            outs = ", ".join(f"{k} {v}" for k, v in sorted(r.outcomes.items()))
+            L.append(f"| {r.scenario} | {r.budget:,} | {r.runs} | {r.warned} | {r.warned_at_plan} | "
+                     f"{ws} | {outs} | {r.over_budget} | {r.spent_max:,} |")
+    else:
+        L.append("Not run yet (`scripts/runaway_runs.py`).")
     L += ["", "## 5. Firewall vs a reactive cutoff (replay)", "",
           "Each clean run with a calibrated High replayed with its budget set to a fraction of what it really cost. "
           "The reactive cutoff checks spend after planning, each step and the final answer; "
@@ -408,6 +458,5 @@ def render(runs: list[dict[str, Any]], steps: dict[str, list[dict[str, Any]]],
           f"{_list(unusable_answers(runs))}. Answer quality is not scored.",
           f"- Runs whose planner never returned a valid plan (spend counted, no prediction): "
           f"{_list(planning_failures(runs))}.",
-          "- Live runaway runs (oversized tool output, fan-out, under-sized budget) are not in this "
-          "report yet.", ""]
+          ""]
     return "\n".join(L)
