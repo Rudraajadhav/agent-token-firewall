@@ -1,0 +1,298 @@
+<title>Token Firewall Results</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap">
+<style>
+/* Layout: one reading column (~44rem) with charts running a little wider; a budget meter is the recurring motif. */
+:root {
+  --paper: #f5f6f8; --panel: #ffffff; --ink: #17202a; --muted: #5a6573; --rule: #d8dde4;
+  --fw: #2456a4;        /* the firewall */
+  --cut: #b3472f;       /* the reactive cutoff / overshoot */
+  --warn: #a8701a;      /* a pause / warning */
+  --ok: #2c7a57;        /* finished within budget */
+  --band: rgba(36, 86, 164, 0.13);
+  --display: "Space Grotesk", "Helvetica Neue", Arial, sans-serif;
+  --body: "Inter", -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --paper: #0f141a; --panel: #161d25; --ink: #e5eaf0; --muted: #98a3b0; --rule: #2a333e;
+  --fw: #84aef0; --cut: #e8826a; --warn: #e2ad55; --ok: #62c497; --band: rgba(132, 174, 240, 0.16);
+  color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --paper: #0f141a; --panel: #161d25; --ink: #e5eaf0; --muted: #98a3b0; --rule: #2a333e;
+  --fw: #84aef0; --cut: #e8826a; --warn: #e2ad55; --ok: #62c497; --band: rgba(132, 174, 240, 0.16);
+  color-scheme: dark; }
+
+body { background: var(--paper); color: var(--ink); font: 400 15px/1.6 var(--body); }
+.wrap { max-width: 52rem; margin: 0 auto; padding-block: 2.5rem 4rem;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 3rem; }
+h1, h2, h3 { font-family: var(--display); text-wrap: balance; margin: 0; line-height: 1.15; }
+h1 { font-size: clamp(2rem, 5vw, 2.9rem); font-weight: 700; letter-spacing: -0.02em; }
+h2 { font-size: 1.45rem; font-weight: 600; }
+h3 { font-size: 1.05rem; font-weight: 600; }
+p { margin: 0; max-width: 42rem; }
+.eyebrow { font: 500 0.72rem/1 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+.lede { font-size: 1.1rem; color: var(--muted); max-width: 40rem; }
+.num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+section { display: grid; gap: 1rem; min-width: 0; }
+header { display: grid; gap: 1rem; }
+.meta { display: flex; flex-wrap: wrap; gap: 0.4rem 1.2rem; font: 400 0.8rem/1.4 var(--mono); color: var(--muted); }
+
+/* headline figures */
+.figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 1px;
+  background: var(--rule); border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; }
+.fig { background: var(--panel); padding: 1rem 1.1rem 1.1rem; display: grid; gap: 0.35rem; align-content: start; }
+.fig b { font: 600 2rem/1 var(--display); letter-spacing: -0.02em; }
+.fig span { font-size: 0.85rem; color: var(--muted); line-height: 1.4; }
+.fig.zero b { color: var(--ok); }
+
+.chart { background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+.chart svg { display: block; width: 100%; height: auto; min-width: 34rem; }
+.chart svg text { font-family: var(--mono); font-size: 11px; fill: var(--muted); }
+.chart svg .lab { fill: var(--ink); }
+.legend { display: flex; flex-wrap: wrap; gap: 0.3rem 1.1rem; font: 400 0.78rem/1.4 var(--mono); color: var(--muted); margin-top: 0.6rem; }
+.legend i { display: inline-block; width: 0.75rem; height: 0.75rem; border-radius: 2px; margin-right: 0.35rem; vertical-align: -0.1rem; }
+.note { font-size: 0.85rem; color: var(--muted); }
+
+.tablewrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: 6px; background: var(--panel); }
+table { border-collapse: collapse; width: 100%; font-size: 0.86rem; }
+th, td { padding: 0.55rem 0.8rem; text-align: right; border-bottom: 1px solid var(--rule); white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; }
+thead th { font: 500 0.7rem/1.3 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+tbody tr:last-child td { border-bottom: 0; }
+td { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+td:first-child { font-family: var(--body); }
+.bad { color: var(--cut); } .good { color: var(--ok); } .w { color: var(--warn); }
+
+.checks { display: grid; gap: 0; border: 1px solid var(--rule); border-radius: 6px; background: var(--panel); }
+.check { display: grid; grid-template-columns: 4.5rem 1fr; gap: 1rem; padding: 0.7rem 1rem; border-bottom: 1px solid var(--rule); align-items: baseline; }
+.check:last-child { border-bottom: 0; }
+.check b { font: 600 1.25rem/1 var(--display); color: var(--ok); }
+.check.info b { color: var(--fw); }
+
+.limits { display: grid; gap: 0.75rem; padding: 0; margin: 0; list-style: none; }
+.limits li { display: grid; gap: 0.2rem; padding-left: 1rem; border-left: 2px solid var(--rule); }
+.limits li strong { font-weight: 600; }
+.limits li.sev { border-left-color: var(--warn); }
+footer { font-size: 0.8rem; color: var(--muted); display: grid; gap: 0.4rem; border-top: 1px solid var(--rule); padding-top: 1.2rem; }
+code { font-family: var(--mono); font-size: 0.86em; }
+@media (max-width: 30rem) { .check { grid-template-columns: 3.5rem 1fr; } }
+</style>
+
+<div class="wrap">
+<header>
+  <div class="eyebrow">Agent Token Firewall · Phase 5 evaluation</div>
+  <h1>202 real agent runs. None crossed its token budget.</h1>
+  <p class="lede">The firewall predicts what a LangGraph agent run will cost before it starts, re-checks after every step, and blocks any model call that could push spending past the budget. These are the results from five weeks of real runs, plus 15 runs built on purpose to blow up.</p>
+  <div class="meta"><span>model openai/gpt-oss-20b on Groq</span><span>runs 2026-10-11 → 2026-11-27</span><span>4 task types</span><span>costs in tokens only</span></div>
+</header>
+
+<div class="figures">
+  <div class="fig zero"><b class="num">0</b><span>runs that spent more than their budget, out of 217 (202 normal, 15 runaway)</span></div>
+  <div class="fig"><b class="num">97%</b><span>of runs finished under High, the 90% estimate (83 of 86; 95% interval 90–99%)</span></div>
+  <div class="fig"><b class="num">14/14</b><span>runaway runs that made a plan were flagged at the plan, after 3–5% of the budget</span></div>
+  <div class="fig"><b class="num">+33%</b><span>median overshoot of a plain "stop once over budget" cutoff on the same runs; the firewall's is 0</span></div>
+</div>
+
+<section>
+  <div class="eyebrow">How it works</div>
+  <h2>Three numbers, checked at every step</h2>
+  <p>Before a run, the firewall reads the agent's plan and prices it from past runs: <strong>Expected</strong> (the likely cost), <strong>High</strong> (a cost about 90% of runs stay under) and <strong>Ceiling</strong> (the worst case the caps allow). After each step it re-projects High. If the projection is over the budget, it pauses and offers a cheaper tier, stop, or more budget. Whatever is chosen, a hard cap checks every model call first and refuses one that could cross the budget.</p>
+  <div class="chart" role="img" aria-label="Run web_calc-037: spending rose to 28,829 of a 30,000 budget; the firewall paused after step 2 when the projected High reached 39,299.">
+    <svg id="trace" viewBox="0 0 640 260"></svg>
+    <div class="legend"><span><i style="background:var(--ink)"></i>tokens spent</span><span><i style="background:var(--fw)"></i>projected High</span><span><i style="background:var(--warn)"></i>pause</span><span><i style="background:var(--cut)"></i>budget</span></div>
+  </div>
+  <p class="note">A real run (web_calc-037). The plan priced it at 11,763 expected. After step 2 the search results came back far larger than usual, and the projection jumped to 39,299 against a 30,000 budget, so the firewall paused. The calibration runner always chooses "continue", and the run finished at 28,829.</p>
+</section>
+
+<section>
+  <div class="eyebrow">Question 3 · guarantees</div>
+  <h2>The budget held every time</h2>
+  <div class="checks">
+    <div class="check"><b class="num">0</b><span>runs that spent more than their budget (0 of 202 normal runs, 0 of 15 runaway runs)</span></div>
+    <div class="check"><b class="num">0</b><span>steps where running spend passed the budget</span></div>
+    <div class="check"><b class="num">0</b><span>clean runs that cost more than the Ceiling priced at the plan (0 of 193)</span></div>
+    <div class="check"><b class="num">0</b><span>model calls whose real input was larger than the estimate the hard cap checked</span></div>
+    <div class="check info"><b class="num">11</b><span>runs the hard cap stopped before they could cross: 2 normal runs (web_calc-011, file_qa-049) and 9 runaway runs</span></div>
+  </div>
+</section>
+
+<section>
+  <div class="eyebrow">Question 1 · accuracy</div>
+  <h2>Expected is tight for simple tasks, loose for searches and files</h2>
+  <p>Each dot is one clean run: what it really cost divided by what the firewall expected. 1.00 is exact; left of it the firewall over-predicted. The band spans the 10th to 90th percentile.</p>
+  <div class="chart" role="img" aria-label="Actual divided by Expected per task type. direct median 1.00, web_fact 1.03, web_calc 0.96, file_qa 0.72.">
+    <svg id="acc" viewBox="0 0 640 250"></svg>
+  </div>
+  <div class="tablewrap"><table>
+    <thead><tr><th>Task type</th><th>Runs</th><th>Median actual ÷ Expected</th><th>Median error</th><th>10th–90th pct</th></tr></thead>
+    <tbody id="acc-t"></tbody>
+  </table></div>
+  <p class="note">direct tasks (one answer, no tools) are predicted to within about 1%. file_qa is over-predicted: Expected still assumes the model re-reads the file, which it stopped doing. web_calc is right on average but varies run to run, because search results vary in size.</p>
+</section>
+
+<section>
+  <div class="eyebrow">Question 2 · coverage</div>
+  <h2>High covered 97% of runs, against a 90% target</h2>
+  <p>High comes from split conformal prediction over earlier runs only, so this is an out-of-sample test. The whisker is the 95% interval for each type.</p>
+  <div class="chart" role="img" aria-label="Share of runs at or under High: direct 24 of 24, file_qa 18 of 18, web_calc 20 of 21, web_fact 21 of 23; target 90%.">
+    <svg id="cov" viewBox="0 0 640 210"></svg>
+  </div>
+  <p class="note">Three misses in 86 runs: web_calc-037 (the run above) and web_fact-035 and -039. High sits 2% above Expected for direct tasks and 37–45% above it for the web tasks, which is the price of their spread.</p>
+</section>
+
+<section>
+  <div class="eyebrow">Question 4 · runaways</div>
+  <h2>Runs built to blow up were caught at the plan</h2>
+  <p>Fifteen live runs, each needing more than its budget: reading a 10,000-token log on 8,000; averaging five cities on 10,000; and ordinary two-city tasks on a tight 15,000. When the firewall paused, the test runner always chose "continue", to see whether the hard cap would hold.</p>
+  <div class="chart" role="img" aria-label="Fifteen runaway runs as share of budget spent; all warned near the start; none passed 100%.">
+    <svg id="run" viewBox="0 0 640 430"></svg>
+    <div class="legend"><span><i style="background:var(--fw)"></i>stopped by the hard cap</span><span><i style="background:var(--ok)"></i>completed within budget</span><span><i style="background:var(--muted)"></i>planner failed (no plan)</span><span><i style="background:var(--warn)"></i>first warning</span></div>
+  </div>
+  <p class="note">Every run with a plan was flagged right after planning, before any tool ran. The hard cap then stopped all nine true runaways with 1,200–2,400 tokens unused: each call is all-or-nothing, and the next one (the whole context plus its full output allowance) would not have fit. The five tight-budget runs were warned but finished at 61–77% of budget, so for them the warning was a false alarm. One run failed at planning, a known model bug (see limits).</p>
+</section>
+
+<section>
+  <div class="eyebrow">Question 5 · versus a reactive cutoff</div>
+  <h2>The usual approach overshoots. The firewall warns first.</h2>
+  <p>Observability tools typically let an agent run and stop it once spend has crossed the budget. Both policies were replayed on the same 86 runs, with each run's budget set to a fraction of what it really cost.</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>Budget (× real cost)</th><th>Cutoff: runs finished</th><th>Cutoff: median overshoot</th><th>Cutoff: worst overshoot</th><th>Firewall: overshoot</th><th>Firewall: warned early</th><th>Spend at first warning</th></tr></thead>
+    <tbody>
+      <tr><td>0.50 (a runaway)</td><td>0 / 86</td><td class="bad">418 (+34%)</td><td class="bad">9,470</td><td class="good">0</td><td>62 / 86 ¹</td><td>15% of budget</td></tr>
+      <tr><td>0.75 (a runaway)</td><td>0 / 86</td><td class="bad">497 (+33%)</td><td class="bad">2,262</td><td class="good">0</td><td>86 / 86</td><td>23% of budget</td></tr>
+      <tr><td>1.00 (fits exactly)</td><td>86 / 86</td><td>0</td><td>0</td><td class="good">0</td><td>85 / 86 ²</td><td>18% of budget</td></tr>
+      <tr><td>1.50 (room to spare)</td><td>86 / 86</td><td>0</td><td>0</td><td class="good">0</td><td class="w">28 / 86 false alarms</td><td>5% of budget</td></tr>
+      <tr><td>2.00 (room to spare)</td><td>86 / 86</td><td>0</td><td>0</td><td class="good">0</td><td class="w">19 / 86 false alarms</td><td>3% of budget</td></tr>
+    </tbody>
+  </table></div>
+  <p class="note">¹ The other 24 are direct tasks, where the planner call alone uses more than half the budget: the hard cap stops them before that first call, so they still never overshoot. ² With no room to spare, a 90% estimate is meant to warn. The cutoff here checks after planning, each step and the final answer; one checking after every call would overshoot less, so its numbers are an upper bound.</p>
+</section>
+
+<section>
+  <div class="eyebrow">Limits</div>
+  <h2>Where it falls short</h2>
+  <ul class="limits">
+    <li class="sev"><strong>False alarms on two task types.</strong><span>With 50% of the budget to spare, file_qa runs were still warned 13 times in 18 and web_calc 13 in 21; direct 0 in 24 and web_fact 2 in 23. The cause is file_qa's over-prediction and web_calc's spread. Fixing either means changing the cost model, which was frozen for the whole data collection.</span></li>
+    <li class="sev"><strong>A planner bug the firewall can't see coming.</strong><span>On some log-file tasks the model wrote broken JSON for its plan, twice in a row, four times in all. Each attempt is rejected, returns no usage, and is charged at its worst case (1,402 tokens), so the run spends 2,804 tokens and stops with no plan to price.</span></li>
+    <li><strong>Answers are not scored.</strong><span>One completed run (web_calc-041) answered with the word "REPLAN" instead of an answer. Its cost data is valid; the answer is not.</span></li>
+    <li><strong>Cold start.</strong><span>Until a task type has 9 calibration runs, High falls back to the Ceiling, and 44 of 104 such runs paused at the plan. After calibration, 8 of 95 normal runs paused.</span></li>
+    <li><strong>Narrow test.</strong><span>One model, one provider, four task types. Coverage holds for tasks like these; a new kind of task needs its own calibration runs.</span></li>
+  </ul>
+</section>
+
+<footer>
+  <span>Method: calibration runs are clean (completed, no tier change, no re-plan) and priced by the cost model frozen on 2026-10-21. A daily check re-measured prompt sizes and overheads; no drift was found after the deliberate re-baselines. Every number here is produced by <code>scripts/evaluate.py</code> from <code>runs/ledger.jsonl</code>, <code>runs/runaway.jsonl</code> and <code>atf.db</code>, read-only, and the full tables are in <code>docs/evaluation.md</code>.</span>
+</footer>
+</div>
+
+<script>
+const D = {"ratios":{"direct":[0.966,0.971,0.972,0.974,0.979,0.984,0.984,0.985,0.987,0.989,0.989,0.992,0.993,0.995,0.995,0.997,0.997,0.998,1.002,1.003,1.003,1.005,1.005,1.005,1.01,1.011,1.011,1.015,1.015,1.019,1.024,1.024,1.029],"file_qa":[0.395,0.498,0.499,0.509,0.51,0.511,0.513,0.514,0.529,0.672,0.675,0.699,0.699,0.715,0.727,0.946,0.984,1.019,1.079,1.088,1.106,1.11,1.113,1.113,1.135,1.143,1.225],"web_calc":[0.431,0.473,0.575,0.584,0.592,0.597,0.602,0.653,0.69,0.711,0.733,0.805,0.916,0.92,0.95,0.978,0.986,0.99,1.015,1.035,1.058,1.071,1.2,1.275,1.287,1.364,1.369,1.401,1.44,2.451],"web_fact":[0.571,0.753,0.9,0.926,0.948,0.949,0.951,0.954,0.96,0.962,0.962,0.971,0.976,0.981,0.985,1.022,1.038,1.039,1.048,1.055,1.076,1.111,1.132,1.133,1.136,1.162,1.237,1.312,1.323,1.352,1.365,1.42]},"accuracy":[{"task_type":"direct","n":33,"ratio_p10":0.974,"ratio_median":0.997,"ratio_p90":1.019,"abs_error_median":0.012},{"task_type":"web_fact","n":32,"ratio_p10":0.926,"ratio_median":1.03,"ratio_p90":1.323,"abs_error_median":0.063},{"task_type":"web_calc","n":30,"ratio_p10":0.575,"ratio_median":0.964,"ratio_p90":1.369,"abs_error_median":0.268},{"task_type":"file_qa","n":27,"ratio_p10":0.499,"ratio_median":0.715,"ratio_p90":1.135,"abs_error_median":0.398}],"coverage":[{"task_type":"direct","n":24,"covered":24,"low":0.862,"high":1.0},{"task_type":"file_qa","n":18,"covered":18,"low":0.824,"high":1.0},{"task_type":"web_calc","n":21,"covered":20,"low":0.773,"high":0.992},{"task_type":"web_fact","n":23,"covered":21,"low":0.732,"high":0.976}],"runaway":[{"id":"oversized-00","budget":8000,"spent":6366,"outcome":"stopped_hard_cap","warn":422},{"id":"oversized-01","budget":8000,"spent":2804,"outcome":"planning_failed","warn":null},{"id":"oversized-02","budget":8000,"spent":6352,"outcome":"stopped_hard_cap","warn":422},{"id":"oversized-03","budget":8000,"spent":6457,"outcome":"stopped_hard_cap","warn":422},{"id":"oversized-04","budget":8000,"spent":6816,"outcome":"stopped_hard_cap","warn":422},{"id":"fanout-00","budget":10000,"spent":7722,"outcome":"stopped_hard_cap","warn":538},{"id":"fanout-01","budget":10000,"spent":8775,"outcome":"stopped_hard_cap","warn":538},{"id":"fanout-02","budget":10000,"spent":7622,"outcome":"stopped_hard_cap","warn":537},{"id":"fanout-03","budget":10000,"spent":8716,"outcome":"stopped_hard_cap","warn":537},{"id":"fanout-04","budget":10000,"spent":7741,"outcome":"stopped_hard_cap","warn":538},{"id":"tight-00","budget":15000,"spent":11471,"outcome":"completed","warn":462},{"id":"tight-01","budget":15000,"spent":10469,"outcome":"completed","warn":467},{"id":"tight-02","budget":15000,"spent":10548,"outcome":"completed","warn":462},{"id":"tight-03","budget":15000,"spent":9147,"outcome":"completed","warn":465},{"id":"tight-04","budget":15000,"spent":9875,"outcome":"completed","warn":465}]};
+
+const NS = "http://www.w3.org/2000/svg";
+function el(parent, tag, attrs, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  parent.appendChild(e); return e;
+}
+const fmt = n => n.toLocaleString("en-US");
+const pct = x => Math.round(x * 100) + "%";
+
+/* 1. one run, step by step */
+(function () {
+  const s = document.getElementById("trace");
+  const L = 64, R = 620, T = 18, B = 220, max = 42000;
+  const pts = [["plan", 462, 16969], ["step 1", 5849, 29227], ["step 2", 14027, 39299], ["step 3", 23884, 29282], ["final", 28829, null]];
+  const x = i => L + i * (R - L) / (pts.length - 1), y = v => B - v / max * (B - T);
+  for (const v of [0, 10000, 20000, 30000, 40000]) {
+    el(s, "line", { x1: L, x2: R, y1: y(v), y2: y(v), stroke: "var(--rule)", "stroke-width": 1 });
+    el(s, "text", { x: L - 8, y: y(v) + 4, "text-anchor": "end" }, v ? (v / 1000) + "k" : "0");
+  }
+  el(s, "line", { x1: L, x2: R, y1: y(30000), y2: y(30000), stroke: "var(--cut)", "stroke-width": 1.5, "stroke-dasharray": "5 4" });
+  el(s, "text", { x: R, y: y(30000) - 6, "text-anchor": "end", style: "fill:var(--cut)" }, "budget 30,000");
+  el(s, "polyline", { points: pts.map((p, i) => x(i) + "," + y(p[1])).join(" "), fill: "none", stroke: "var(--ink)", "stroke-width": 2.2 });
+  pts.forEach((p, i) => {
+    el(s, "circle", { cx: x(i), cy: y(p[1]), r: 3.5, fill: "var(--ink)" });
+    el(s, "text", { x: x(i), y: B + 18, "text-anchor": "middle", class: "lab" }, p[0]);
+    if (p[2] != null) {
+      const paused = i === 2;
+      el(s, "circle", { cx: x(i), cy: y(p[2]), r: paused ? 6.5 : 4.5, fill: paused ? "var(--warn)" : "var(--panel)",
+        stroke: paused ? "var(--warn)" : "var(--fw)", "stroke-width": 2 });
+      el(s, "text", { x: x(i) + (i === 0 ? 10 : 0), y: y(p[2]) - 11, "text-anchor": i === 0 ? "start" : "middle",
+        style: "fill:" + (paused ? "var(--warn)" : "var(--fw)") }, (paused ? "pause · " : "") + fmt(p[2]));
+    }
+    el(s, "text", { x: x(i) + (i === 4 ? -8 : 8), y: y(p[1]) + (i === 0 ? -8 : 16), "text-anchor": i === 4 ? "end" : "start", class: "lab" }, fmt(p[1]));
+  });
+})();
+
+/* 2. accuracy strip */
+(function () {
+  const s = document.getElementById("acc");
+  const L = 92, R = 620, T = 12, row = 50, lo = 0.3, hi = 2.6;
+  const x = v => L + (v - lo) / (hi - lo) * (R - L);
+  const n = D.accuracy.length, bottom = T + n * row;
+  for (const v of [0.5, 1, 1.5, 2, 2.5]) {
+    el(s, "line", { x1: x(v), x2: x(v), y1: T, y2: bottom, stroke: v === 1 ? "var(--ink)" : "var(--rule)", "stroke-width": v === 1 ? 1.4 : 1 });
+    el(s, "text", { x: x(v), y: bottom + 16, "text-anchor": "middle" }, v.toFixed(2));
+  }
+  el(s, "text", { x: (L + R) / 2, y: bottom + 34, "text-anchor": "middle" }, "actual ÷ Expected (left of 1.00: over-predicted)");
+  D.accuracy.forEach((a, i) => {
+    const cy = T + i * row + row / 2;
+    el(s, "rect", { x: x(a.ratio_p10), y: cy - 13, width: x(a.ratio_p90) - x(a.ratio_p10), height: 26, rx: 3, fill: "var(--band)" });
+    D.ratios[a.task_type].forEach((r, j) => el(s, "circle", { cx: x(r), cy: cy + ((j % 5) - 2) * 3.2, r: 2.6, fill: "var(--fw)", "fill-opacity": 0.75 }));
+    el(s, "line", { x1: x(a.ratio_median), x2: x(a.ratio_median), y1: cy - 16, y2: cy + 16, stroke: "var(--ink)", "stroke-width": 2.4 });
+    el(s, "text", { x: L - 10, y: cy + 4, "text-anchor": "end", class: "lab" }, a.task_type);
+  });
+  const t = document.getElementById("acc-t");
+  t.innerHTML = D.accuracy.map(a => `<tr><td>${a.task_type}</td><td>${a.n}</td><td>${a.ratio_median.toFixed(2)}</td><td>${pct(a.abs_error_median)}</td><td>${a.ratio_p10.toFixed(2)}–${a.ratio_p90.toFixed(2)}</td></tr>`).join("");
+})();
+
+/* 3. coverage with intervals */
+(function () {
+  const s = document.getElementById("cov");
+  const L = 92, R = 560, T = 10, row = 40, lo = 0.6, hi = 1.0;
+  const x = v => L + (v - lo) / (hi - lo) * (R - L);
+  const rows = D.coverage, bottom = T + rows.length * row;
+  for (const v of [0.6, 0.7, 0.8, 0.9, 1.0]) {
+    el(s, "line", { x1: x(v), x2: x(v), y1: T, y2: bottom, stroke: "var(--rule)", "stroke-width": 1 });
+    el(s, "text", { x: x(v), y: bottom + 16, "text-anchor": "middle" }, pct(v));
+  }
+  el(s, "line", { x1: x(0.9), x2: x(0.9), y1: T - 4, y2: bottom, stroke: "var(--cut)", "stroke-width": 1.5, "stroke-dasharray": "5 4" });
+  el(s, "text", { x: x(0.9), y: bottom + 34, "text-anchor": "middle", style: "fill:var(--cut)" }, "target 90%");
+  rows.forEach((c, i) => {
+    const cy = T + i * row + row / 2, v = c.covered / c.n;
+    el(s, "line", { x1: x(c.low), x2: x(c.high), y1: cy, y2: cy, stroke: "var(--fw)", "stroke-width": 2 });
+    for (const e of [c.low, c.high]) el(s, "line", { x1: x(e), x2: x(e), y1: cy - 6, y2: cy + 6, stroke: "var(--fw)", "stroke-width": 2 });
+    el(s, "circle", { cx: x(v), cy, r: 6, fill: "var(--fw)" });
+    el(s, "text", { x: L - 10, y: cy + 4, "text-anchor": "end", class: "lab" }, c.task_type);
+    el(s, "text", { x: R + 14, y: cy + 4, class: "lab" }, `${c.covered}/${c.n}  ${pct(v)}`);
+  });
+})();
+
+/* 4. runaway runs as share of their budget */
+(function () {
+  const s = document.getElementById("run");
+  const L = 104, R = 452, T = 22, row = 25;
+  const x = f => L + f * (R - L);
+  const bottom = T + D.runaway.length * row;
+  for (const f of [0, 0.25, 0.5, 0.75, 1]) {
+    el(s, "line", { x1: x(f), x2: x(f), y1: T - 6, y2: bottom, stroke: f === 1 ? "var(--cut)" : "var(--rule)", "stroke-width": f === 1 ? 1.6 : 1, "stroke-dasharray": f === 1 ? "5 4" : "" });
+    el(s, "text", { x: x(f), y: bottom + 16, "text-anchor": "middle", style: f === 1 ? "fill:var(--cut)" : "" }, f === 1 ? "budget" : pct(f));
+  }
+  el(s, "text", { x: L, y: 10, class: "lab" }, "share of budget spent");
+  D.runaway.forEach((r, i) => {
+    const cy = T + i * row + row / 2, f = r.spent / r.budget;
+    const color = r.outcome === "stopped_hard_cap" ? "var(--fw)" : r.outcome === "completed" ? "var(--ok)" : "var(--muted)";
+    el(s, "rect", { x: L, y: cy - 7, width: x(1) - L, height: 14, rx: 2, fill: "var(--paper)" });
+    el(s, "rect", { x: L, y: cy - 7, width: x(f) - L, height: 14, rx: 2, fill: color });
+    if (r.warn != null) el(s, "path", { d: `M${x(r.warn / r.budget)},${cy - 9} l5,9 l-5,9 l-5,-9 z`, fill: "var(--warn)", stroke: "var(--panel)", "stroke-width": 1 });
+    el(s, "text", { x: L - 10, y: cy + 4, "text-anchor": "end", class: "lab" }, r.id);
+    const what = r.outcome === "stopped_hard_cap" ? "hard cap" : r.outcome === "completed" ? "done" : "no plan";
+    el(s, "text", { x: R + 12, y: cy + 4 }, `${fmt(r.spent)} / ${fmt(r.budget)} · ${what}`);
+  });
+})();
+</script>
