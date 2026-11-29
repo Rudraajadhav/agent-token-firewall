@@ -242,6 +242,166 @@
     {
      "id": "file_qa-058",
      "task": "Read support_tickets.csv and count the medium-priority tickets that are pending."
+    },
+    {
+     "id": "file_qa-059",
+     "task": "Read support_tickets.csv and count the open tickets for the widget product."
+    },
+    {
+     "id": "file_qa-060",
+     "task": "Read support_tickets.csv and count the open tickets for the sprocket product."
+    },
+    {
+     "id": "file_qa-061",
+     "task": "Read support_tickets.csv and count the open tickets for the gadget product."
+    },
+    {
+     "id": "file_qa-062",
+     "task": "Read support_tickets.csv and count the open tickets for the gizmo product."
+    },
+    {
+     "id": "file_qa-063",
+     "task": "Read support_tickets.csv and count the open tickets for the doohickey product."
+    },
+    {
+     "id": "file_qa-064",
+     "task": "Read support_tickets.csv and count the closed tickets for the widget product."
+    },
+    {
+     "id": "file_qa-065",
+     "task": "Read support_tickets.csv and count the closed tickets for the sprocket product."
+    },
+    {
+     "id": "file_qa-066",
+     "task": "Read support_tickets.csv and count the closed tickets for the gadget product."
+    },
+    {
+     "id": "file_qa-067",
+     "task": "Read sales.csv and compute the total revenue for the north region."
+    },
+    {
+     "id": "file_qa-068",
+     "task": "Read sales.csv and compute the total revenue for the south region."
+    },
+    {
+     "id": "file_qa-069",
+     "task": "Read sales.csv and compute the total revenue for the east region."
+    },
+    {
+     "id": "file_qa-070",
+     "task": "Read sales.csv and compute the total revenue for the west region."
+    },
+    {
+     "id": "file_qa-071",
+     "task": "Read sales.csv and find the month with the highest total units."
+    },
+    {
+     "id": "file_qa-072",
+     "task": "Read sales_2024.csv and compute the total units sold in the north region."
+    },
+    {
+     "id": "file_qa-073",
+     "task": "Read sales_2024.csv and compute the total units sold in the south region."
+    },
+    {
+     "id": "file_qa-074",
+     "task": "Read sales_2024.csv and compute the total units sold in the east region."
+    },
+    {
+     "id": "file_qa-075",
+     "task": "Read sales_2024.csv and compute the total units sold in the west region."
+    },
+    {
+     "id": "file_qa-076",
+     "task": "Read sales_2024.csv and find the region with the highest revenue in 2024-06."
+    },
+    {
+     "id": "file_qa-077",
+     "task": "Read sales_2025.csv and compute the total revenue for the north region."
+    },
+    {
+     "id": "file_qa-078",
+     "task": "Read sales_2025.csv and compute the total revenue for the south region."
+    },
+    {
+     "id": "file_qa-079",
+     "task": "Read sales_2025.csv and compute the total revenue for the east region."
+    },
+    {
+     "id": "file_qa-080",
+     "task": "Read sales_2025.csv and compute the total revenue for the west region."
+    },
+    {
+     "id": "file_qa-081",
+     "task": "Read sales_2025.csv and find the month with the lowest total revenue."
+    },
+    {
+     "id": "file_qa-082",
+     "task": "Read inventory.csv and list the products below their reorder level in the north warehouse."
+    },
+    {
+     "id": "file_qa-083",
+     "task": "Read inventory.csv and list the products below their reorder level in the south warehouse."
+    },
+    {
+     "id": "file_qa-084",
+     "task": "Read inventory.csv and list the products below their reorder level in the west warehouse."
+    },
+    {
+     "id": "file_qa-085",
+     "task": "Read inventory.csv and compute the total units on hand for the widget product."
+    },
+    {
+     "id": "file_qa-086",
+     "task": "Read inventory.csv and compute the total units on hand for the sprocket product."
+    },
+    {
+     "id": "file_qa-087",
+     "task": "Read employees.csv and compute the average salary of the sales team."
+    },
+    {
+     "id": "file_qa-088",
+     "task": "Read employees.csv and compute the average salary of the ops team."
+    },
+    {
+     "id": "file_qa-089",
+     "task": "Read employees.csv and compute the average salary of the support team."
+    },
+    {
+     "id": "file_qa-090",
+     "task": "Read employees.csv and find who has been on the team the longest."
+    },
+    {
+     "id": "file_qa-091",
+     "task": "Read employees.csv and count the employees who started after 2019."
+    },
+    {
+     "id": "file_qa-092",
+     "task": "Read logs/server.log and count the ERROR lines for the api service."
+    },
+    {
+     "id": "file_qa-093",
+     "task": "Read logs/server.log and count the ERROR lines for the payments service."
+    },
+    {
+     "id": "file_qa-094",
+     "task": "Read logs/server.log and count the WARN lines for the auth service."
+    },
+    {
+     "id": "file_qa-095",
+     "task": "Read logs/server.log and count the WARN lines for the worker service."
+    },
+    {
+     "id": "file_qa-096",
+     "task": "Read logs/server.log and count the INFO lines for the search service."
+    },
+    {
+     "id": "file_qa-097",
+     "task": "Read notes/meeting.txt and list the action items with their owners."
+    },
+    {
+     "id": "file_qa-098",
+     "task": "Read notes/standup_wed.txt and list who is working on which ticket."
     }
    ]
   },

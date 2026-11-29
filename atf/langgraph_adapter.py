@@ -31,6 +31,7 @@ being guarded calls the model.
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import re
@@ -92,6 +93,49 @@ REPLAN_PROMPT = ("Progress so far (completed steps and their results):\n{progres
                  "Plan the REMAINING steps only. Return an empty list if the task can "
                  "now be answered.")
 REPLAN_MARKER = "REPLAN"
+
+
+def failed_generation(error: BaseException | None) -> str | None:
+    """The model output a provider returned with a 400 `tool_use_failed`
+    (Groq puts it in the error body), or None."""
+    if error is None:
+        return None
+    body = getattr(error, "body", None)
+    if not isinstance(body, dict):
+        text = str(error)
+        start = text.find("{")
+        try:
+            body = ast.literal_eval(text[start:]) if start >= 0 else None
+        except (ValueError, SyntaxError):
+            body = None
+    if not isinstance(body, dict):
+        return None
+    inner = body.get("error", body)
+    gen = inner.get("failed_generation") if isinstance(inner, dict) else None
+    return gen if isinstance(gen, str) else None
+
+
+def repair_plan(error: BaseException | None, schema: type) -> Plan | None:
+    """Recover a plan from one known planner defect on gpt-oss: the arguments
+    end with a stray quote instead of their closing brace, e.g.
+    `{"steps":[...]"`. Only that edit (and a missing final brace) is tried,
+    and the result must validate against the plan schema (tools as an enum)."""
+    gen = failed_generation(error)
+    if not gen:
+        return None
+    head, sep, args = gen.partition('"arguments":')
+    if not sep:
+        return None
+    args = args.strip()
+    if args.endswith("}"):
+        args = args[:-1].rstrip()        # the wrapper's own closing brace
+    for candidate in (args, args + "}", args.rstrip('"') + "}"):
+        try:
+            data = json.loads(candidate)
+            return to_plan(schema.model_validate(data))
+        except (ValueError, TypeError):
+            continue
+    return None
 # Probe user messages for measuring S. The planner's tool call is forced, so
 # its probe must be a task it will actually plan (a bare "ping" gets a 400).
 EXECUTOR_PROBE = "ping"
@@ -345,6 +389,7 @@ class RunResult:
     calls: list[CallRecord]
     reports: list[Report] = field(default_factory=list)
     firewall: TokenFirewall | None = None
+    plan_repairs: int = 0     # rejected planner outputs that were repaired and used
 
     @property
     def margin_violations(self) -> list[CallRecord]:
@@ -462,14 +507,29 @@ class FirewalledAgent:
         before the run, or None. For file_reader: the files the step (or else
         the task) names, sized from the registry's per-input record or from
         disk. The largest one counts, since a reply reads one file per call."""
+        known = self._known_inputs(step, task)
+        return max(known.values()) if known else None
+
+    def step_input_key(self, step: PlanStep, task: str) -> str | None:
+        """The input a deterministic step will read, for per-input registry
+        statistics: the largest file it names (the one `tool_output_hint`
+        prices), or None."""
+        known = self._known_inputs(step, task)
+        return max(known, key=lambda p: (known[p], p)) if known else None
+
+    def _known_inputs(self, step: PlanStep, task: str) -> dict[str, int]:
+        """{path: size} for the files a deterministic step (or else the task)
+        names that can be sized; empty for other tools."""
         tool = self.tools.get(step.tool)
         root = (getattr(tool, "metadata", None) or {}).get("root")
         if not root:
-            return None
-        sizes = [self._file_size(step.tool, Path(root), p)
-                 for p in _mentioned_paths(step.input_description) or _mentioned_paths(task)]
-        sizes = [s for s in sizes if s is not None]
-        return max(sizes) if sizes else None
+            return {}
+        out = {}
+        for p in _mentioned_paths(step.input_description) or _mentioned_paths(task):
+            size = self._file_size(step.tool, Path(root), p)
+            if size is not None:
+                out[p] = size
+        return out
 
     def _file_size(self, tool: str, root: Path, rel: str) -> int | None:
         known = self.reg.input_size(tool, rel)
@@ -515,7 +575,8 @@ class _Run:
                                 final_system_tokens=agent.S_final,
                                 sample_context=sample_context,
                                 step_system_fn=agent.step_system,
-                                tool_output_hint_fn=lambda s: agent.tool_output_hint(s, task))
+                                tool_output_hint_fn=lambda s: agent.tool_output_hint(s, task),
+                                step_input_fn=lambda s: agent.step_input_key(s, task))
         self.msgs: list[BaseMessage] = [SystemMessage(EXECUTOR_SYSTEM), HumanMessage(task)]
         # `reported` includes the system size of whatever was bound on the last
         # call; it starts as the tool-free prompt and shifts when tools change.
@@ -528,6 +589,8 @@ class _Run:
         self.plan: Plan | None = None
         self.replans = 0
         self.replan_requested = False
+        self.plan_repairs = 0                # rejected planner outputs repaired and used
+        self.last_error: Exception | None = None
         self.answer: str | None = None
         self.step_results: list[str] = []
 
@@ -551,6 +614,7 @@ class _Run:
         """check_call -> invoke -> record_call. Returns None if the call was
         rejected by the provider (charged at worst case). Raises HardCapReached."""
         self.fw.check_call(est, final=final, plan=(kind == "plan"))
+        self.last_error = None
         try:
             result = with_rate_limit_retry(invoke, self.a.sleep)
         except (HardCapReached, RateLimitExhausted):
@@ -565,6 +629,7 @@ class _Run:
             self.calls.append(CallRecord(kind, step_id, est, max_out, None, None,
                                          error=f"{type(e).__name__}: {str(e)[:200]}"))
             log.warning("call rejected, charged worst case %d: %s", est + max_out, e)
+            self.last_error = e
             self._emit("call", call=self.calls[-1])
             return None
         msg = get_msg(result)
@@ -589,6 +654,12 @@ class _Run:
                            lambda res: res["raw"])
             if r is not None and r["parsed"] is not None and not r["parsing_error"]:
                 return to_plan(r["parsed"])
+            if r is None:
+                plan = repair_plan(self.last_error, self.a.plan_schema)
+                if plan is not None:
+                    self.plan_repairs += 1
+                    log.warning("planner output repaired (the rejected call stays charged at worst case)")
+                    return plan
         return None
 
     def node_plan(self, state: _State) -> _State:
@@ -783,4 +854,4 @@ class _Run:
             self.fw.finish(outcome)
         self._emit("finish", outcome=outcome, answer=self.answer)
         return RunResult(outcome, self.answer, self.fw.spent, self.fw.budget, self.plan,
-                         self.first_report, self.calls, self.reports, self.fw)
+                         self.first_report, self.calls, self.reports, self.fw, self.plan_repairs)

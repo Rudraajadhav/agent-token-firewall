@@ -24,6 +24,12 @@ used when present and never makes a tool low-confidence when absent. With a
 context it comes only from that context's own samples, never the shared
 pool, so one task type's tool use never changes another type's Expected
 (the estimator keeps its max(1, calls - 1) assumption until then).
+
+Samples of a deterministic tool also carry their `input_key` (the file a
+file_reader step read). How often the model reads a file depends on the file:
+it reads support_tickets.csv once and re-reads the sales files, so one pooled
+median priced both wrong. With an `input_key`, a metric first uses that
+input's own samples in the context, once there are MIN_CONTEXT_SAMPLES of them.
 """
 from __future__ import annotations
 
@@ -151,6 +157,8 @@ class Registry:
             self.conn.execute("ALTER TABLE samples ADD COLUMN context TEXT")
         if "occurrence" not in cols:          # databases from before 2026-10-21
             self.conn.execute("ALTER TABLE samples ADD COLUMN occurrence INTEGER")
+        if "input_key" not in cols:           # databases from before 2026-11-29
+            self.conn.execute("ALTER TABLE samples ADD COLUMN input_key TEXT")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_samples_ctx "
                           "ON samples(tool, metric, context, id)")
         self.conn.commit()
@@ -160,34 +168,40 @@ class Registry:
 
     # ---- samples -------------------------------------------------------
     def add_sample(self, tool: str, metric: str, value: int, context: str | None = None,
-                   occurrence: int | None = None) -> None:
+                   occurrence: int | None = None, input_key: str | None = None) -> None:
         if metric not in METRICS + OPTIONAL_METRICS:
             raise ValueError(f"unknown metric {metric!r}; expected one of {METRICS + OPTIONAL_METRICS}")
         self.conn.execute(
-            "INSERT INTO samples (tool, metric, value, created_at, context, occurrence) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (tool, metric, int(value), time.time(), context, occurrence),
+            "INSERT INTO samples (tool, metric, value, created_at, context, occurrence, input_key) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (tool, metric, int(value), time.time(), context, occurrence, input_key),
         )
         self.conn.commit()
 
     def _recent(self, tool: str, metric: str, context: str | None = None,
-                occurrence: int | None = None) -> list[int]:
-        """Most recent `window` values; with `context` (and `occurrence`),
-        only those. A row without an occurrence counts as occurrence 1."""
+                occurrence: int | None = None, input_key: str | None = None) -> list[int]:
+        """Most recent `window` values; with `context` (and `occurrence` or
+        `input_key`), only those. A row without an occurrence counts as 1."""
         sql, args = "SELECT value FROM samples WHERE tool = ? AND metric = ?", [tool, metric]
         if context is not None:
             sql, args = sql + " AND context = ?", args + [context]
+            if input_key is not None:
+                sql, args = sql + " AND input_key = ?", args + [input_key]
             if occurrence is not None:
                 sql, args = sql + " AND COALESCE(occurrence, 1) = ?", args + [occurrence]
         rows = self.conn.execute(sql + " ORDER BY id DESC LIMIT ?", (*args, self.window)).fetchall()
         return sorted(r[0] for r in rows)
 
     def _values(self, tool: str, metric: str, context: str | None,
-                occurrence: int | None) -> tuple[list[int], bool]:
+                occurrence: int | None, input_key: str | None = None) -> tuple[list[int], bool]:
         """The most specific pool with MIN_CONTEXT_SAMPLES values: (context,
-        occurrence), then context, then the tool's whole pool. Returns the
-        values and whether they are the context's own."""
+        input_key), then (context, occurrence), then context, then the tool's
+        whole pool. Returns the values and whether they are the context's own."""
         if context is not None:
+            if input_key is not None:
+                vals = self._recent(tool, metric, context, input_key=input_key)
+                if len(vals) >= MIN_CONTEXT_SAMPLES:
+                    return vals, True
             if occurrence is not None:
                 vals = self._recent(tool, metric, context, occurrence)
                 if len(vals) >= MIN_CONTEXT_SAMPLES:
@@ -198,7 +212,7 @@ class Registry:
         return self._recent(tool, metric), False
 
     def stats(self, tool: str, context: str | None = None,
-              occurrence: int | None = None) -> ToolStats | None:
+              occurrence: int | None = None, input_key: str | None = None) -> ToolStats | None:
         """Median and p90 per metric that has data; None if no metric has data.
 
         Each metric uses the most specific pool with MIN_CONTEXT_SAMPLES
@@ -211,7 +225,7 @@ class Registry:
             if tool == FINAL and metric != "llm_output_tokens":
                 median[metric] = p90[metric] = 0.0 if metric == "tool_output_tokens" else 1.0
                 continue
-            vals, own = self._values(tool, metric, context, occurrence)
+            vals, own = self._values(tool, metric, context, occurrence, input_key)
             if own:
                 contextual.add(metric)
             if not vals:
@@ -223,7 +237,7 @@ class Registry:
         for metric in OPTIONAL_METRICS:
             if tool == FINAL:
                 continue
-            vals, own = self._values(tool, metric, context, occurrence)
+            vals, own = self._values(tool, metric, context, occurrence, input_key)
             if context is not None and not own:
                 continue                      # no shared-pool fallback for optional metrics
             if vals:

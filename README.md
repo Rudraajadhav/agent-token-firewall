@@ -4,7 +4,9 @@ Python middleware that predicts the token cost of a LangGraph plan-and-execute
 agent before it runs, re-checks it after every step, and never lets a run
 cross its budget.
 
-## Status: Phase 4 done (dashboard); Phase 3 data collection running
+## Status: Phases 1–5 done; file_qa re-calibrating after the 2026-11-29 fixes
+
+Results: `docs/results.html` (summary page) and `docs/evaluation.md` (full tables).
 
 | Module | Role (design doc component) |
 |---|---|
@@ -164,6 +166,16 @@ fw.record_final(output); fw.finish("completed")
    carries tool output; the registry now records how many did. It is used
    only from a task type's own samples (5+), so one type's tool use never
    changes another type's Expected; until then the old assumption applies.
+17. **Statistics per known input.** Whether the model re-reads a file
+   depends on the file: it reads support_tickets.csv once and re-reads the
+   sales files, so a pooled median over-predicted file_qa (actual ÷ Expected
+   0.72). A file_reader step whose file is known (decision 14) now uses that
+   file's own samples first, once there are 5 within the task type.
+18. **The planner's stray-quote defect is repaired.** gpt-oss sometimes ends
+   the plan's arguments with `"` instead of `}`; Groq rejects the call (400,
+   no usage) and returns the text. The adapter tries that one edit, validates
+   the result against the plan schema (tools as an enum) and uses it. The
+   rejected call stays charged at its worst case.
 
 ## Phase 3: collecting data
 
@@ -349,8 +361,9 @@ records the current run as aborted, stops, and retries it next time.
 
 - **Phase 2 (done):** LangGraph adapter. Assumptions 1 and 2 verified in
   `spikes/phase2_assumptions.py`; see CLAUDE.md for the Groq findings.
-- **Phase 3 (in progress):** seeding and batch tooling done (see above);
-  about 160 real runs over 2–4 days.
+- **Phase 3 (done 2026-11-26):** 202 real runs; cost model frozen throughout.
 - **Phase 4 (done):** Streamlit dashboard (see above).
-- **Phase 5:** Evaluation: prediction error, runaway detection rate,
-  comparison with a plain reactive cutoff.
+- **Phase 5 (done 2026-11-29):** `scripts/evaluate.py`, 15 live runaway runs
+  (`scripts/runaway_runs.py`), results in `docs/results.html` and `docs/evaluation.md`.
+- **Fixes (2026-11-29):** decisions 17 and 18; file_qa re-calibrates on 40 new tasks,
+  then the evaluation is re-run for before/after numbers.

@@ -6,11 +6,12 @@ never crosses its token budget.
 
 ## Hard rules
 
-- **The cost model is frozen for Phase 3 (since 2026-10-21).** No further changes to
-  Expected, High or the Ceiling (estimator, registry statistics, calibration, overhead
-  terms, or the prompts the agent sends) until Phase 3 data collection is done. Every
-  such change forces a calibration reset. Bugs that break the hard cap are the only
-  exception, and still need the owner's approval.
+- **Cost-model changes need the owner's approval and a calibration reset.** The model
+  was frozen for Phase 3 (2026-10-21 to 2026-11-26). The owner approved one change on
+  2026-11-29 (per-file statistics for file_reader, plus the planner JSON repair); file_qa
+  is re-calibrating with it. No other changes to Expected, High or the Ceiling
+  (estimator, registry statistics, calibration, overhead terms, or the prompts the agent
+  sends) without asking. Every such change forces a reset of the affected types.
 
 - **Costs are in tokens only.** No dollars, prices or per-model rates anywhere.
 - **No LLM inside the firewall.** Everything in `atf/` except the adapter is
@@ -71,7 +72,11 @@ call, while the Ceiling keeps the bounds; rejected calls never become registry s
 statistics are per task type (5+ samples, else the tool's pool) and per position when a plan
 repeats a tool; each step binds only its own tool and uses its own measured S; known
 deterministic inputs (files) are priced exactly; `tool_calls_per_step` (calls that returned
-tool output) replaces the "all but the last call" assumption, from a type's own samples only.
+tool output) replaces the "all but the last call" assumption, from a type's own samples only;
+a deterministic step whose file is known uses that file's own samples first (5+, within the
+type) — files differ in whether the model re-reads them; a planner 400 whose only defect is
+gpt-oss's stray quote before the closing brace is repaired from `failed_generation`, validated
+against the plan schema, and used (the rejected call stays charged at worst case).
 
 ## Groq facts (from `spikes/phase2_assumptions.py`)
 
@@ -102,7 +107,7 @@ tool output) replaces the "all but the last call" assumption, from a type's own 
 
 ```bash
 .venv/bin/pip install -e ".[dev,langgraph]"
-.venv/bin/pytest -q                       # 1146 tests, must stay green
+.venv/bin/pytest -q                       # 1160 tests, must stay green
 .venv/bin/python examples/offline_demo.py
 .venv/bin/python scripts/evaluate.py      # Phase 5 report -> docs/evaluation.md (read-only)
 .venv/bin/python scripts/runaway_runs.py  # live runaway runs (--plan: list only); ~150 requests,
@@ -115,6 +120,9 @@ tool output) replaces the "all but the last call" assumption, from a type's own 
   its whole budget fits. web_calc's budget is 30,000 (suite.json), others 20,000.
 - Calibration was reset on 2026-10-19 (`scripts/migrate_2026_10_19.py`, applied; ratios in
   `calibration_archive`). Any future change to Expected needs the same kind of reset.
+- 2026-11-29: file_qa reset again for per-file statistics (`scripts/migrate_2026_11_29.py`,
+  applied: 186 samples tagged with their file, 50 ratios archived); 40 new file_qa tasks
+  (file_qa-059..098) for its re-calibration. Other types kept their calibration.
 - 2026-10-21: web_calc and file_qa reset (35 ratios, `scripts/migrate_2026_10_21.py`, applied);
   file_qa re-warmed; web_fact and direct kept their calibration (prompts and Expected proven
   unchanged). file_reader steps carry a "don't re-read" hint (tool metadata `step_hint`).

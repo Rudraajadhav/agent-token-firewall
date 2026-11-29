@@ -92,6 +92,38 @@ def extra_file_qa() -> list[str]:
     return t
 
 
+def extra_file_qa_2() -> list[str]:
+    """2026-11-29 re-calibration after per-file statistics: at least 5 tasks per
+    file, so each file gets its own samples."""
+    t = [f"Read support_tickets.csv and count the open tickets for the {p} product."
+         for p in ("widget", "sprocket", "gadget", "gizmo", "doohickey")]
+    t += [f"Read support_tickets.csv and count the closed tickets for the {p} product."
+          for p in ("widget", "sprocket", "gadget")]
+    t += [f"Read sales.csv and compute the total revenue for the {r} region."
+          for r in ("north", "south", "east", "west")]
+    t += ["Read sales.csv and find the month with the highest total units."]
+    t += [f"Read sales_2024.csv and compute the total units sold in the {r} region."
+          for r in ("north", "south", "east", "west")]
+    t += ["Read sales_2024.csv and find the region with the highest revenue in 2024-06."]
+    t += [f"Read sales_2025.csv and compute the total revenue for the {r} region."
+          for r in ("north", "south", "east", "west")]
+    t += ["Read sales_2025.csv and find the month with the lowest total revenue."]
+    t += [f"Read inventory.csv and list the products below their reorder level in the {w} warehouse."
+          for w in ("north", "south", "west")]
+    t += [f"Read inventory.csv and compute the total units on hand for the {p} product."
+          for p in ("widget", "sprocket")]
+    t += [f"Read employees.csv and compute the average salary of the {team} team."
+          for team in ("sales", "ops", "support")]
+    t += ["Read employees.csv and find who has been on the team the longest.",
+          "Read employees.csv and count the employees who started after 2019."]
+    t += [f"Read logs/server.log and count the ERROR lines for the {s} service." for s in ("api", "payments")]
+    t += [f"Read logs/server.log and count the WARN lines for the {s} service." for s in ("auth", "worker")]
+    t += ["Read logs/server.log and count the INFO lines for the search service."]
+    t += ["Read notes/meeting.txt and list the action items with their owners.",
+          "Read notes/standup_wed.txt and list who is working on which ticket."]
+    return t
+
+
 def extra_web_calc() -> list[str]:
     cities = ["Tokyo", "Paris", "Lagos", "Mumbai", "Berlin", "São Paulo", "Toronto", "Cairo",
               "Sydney", "Seoul", "Madrid", "Nairobi", "Jakarta", "Lima", "Istanbul", "Bangkok",
@@ -107,7 +139,7 @@ def extra_web_calc() -> list[str]:
             f"the first to the second." for a, b in pairs]
 
 
-ADDITIONS = {"file_qa": extra_file_qa, "web_calc": extra_web_calc}
+ADDITIONS = {"file_qa": lambda: extra_file_qa() + extra_file_qa_2(), "web_calc": extra_web_calc}
 
 
 def main() -> None:

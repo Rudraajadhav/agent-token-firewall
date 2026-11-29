@@ -104,6 +104,7 @@ def simulate(params: list[StepParams], S: int, Q: int, C: int, final_output: int
 StepFn = Callable[[PlanStep], int]
 HintFn = Callable[[PlanStep], "int | None"]
 OccurrenceFn = Callable[[PlanStep], int]
+InputKeyFn = Callable[[PlanStep], str | None]   # a deterministic step's known input
 
 
 def ceiling_params(steps: list[PlanStep], caps: Caps,
@@ -118,7 +119,8 @@ def expected_params(steps: list[PlanStep], caps: Caps, registry: Registry,
                     step_overhead_fn: StepFn | None = None, context: str | None = None,
                     tool_output_hint_fn: HintFn | None = None,
                     step_system_fn: StepFn | None = None,
-                    occurrence_fn: OccurrenceFn | None = None
+                    occurrence_fn: OccurrenceFn | None = None,
+                    input_key_fn: InputKeyFn | None = None
                     ) -> tuple[list[StepParams], list[str]]:
     """Median-based parameters, clamped to caps.
 
@@ -131,7 +133,8 @@ def expected_params(steps: list[PlanStep], caps: Caps, registry: Registry,
     params, low_conf = [], []
     for s in steps:
         occurrence = None if occurrence_fn is None else occurrence_fn(s)
-        st = registry.stats(s.tool, context, occurrence)
+        key = None if input_key_fn is None else input_key_fn(s)
+        st = registry.stats(s.tool, context, occurrence, key)
         step_oh = None if step_overhead_fn is None else step_overhead_fn(s)
         system = None if step_system_fn is None else step_system_fn(s)
         hint = None if tool_output_hint_fn is None else tool_output_hint_fn(s)
@@ -178,11 +181,13 @@ def estimate_expected(steps: list[PlanStep], caps: Caps, registry: Registry,
                       step_overhead_fn: StepFn | None = None, context: str | None = None,
                       tool_output_hint_fn: HintFn | None = None,
                       step_system_fn: StepFn | None = None,
-                      occurrence_fn: OccurrenceFn | None = None) -> Estimate:
+                      occurrence_fn: OccurrenceFn | None = None,
+                      input_key_fn: InputKeyFn | None = None) -> Estimate:
     """`overhead` here is the *typical* overhead; `step_overhead_fn(step)`
     gives a step's real h_step (both must not exceed the Ceiling's bounds)."""
     params, low_conf = expected_params(steps, caps, registry, step_overhead_fn, context,
-                                       tool_output_hint_fn, step_system_fn, occurrence_fn)
+                                       tool_output_hint_fn, step_system_fn, occurrence_fn,
+                                       input_key_fn)
     final_out, has_final_data = final_output_expected(caps, registry, context)
     est = simulate(params, S, Q, C, final_out, overhead, S_final)
     est.low_confidence_tools = low_conf + ([] if has_final_data else [FINAL])

@@ -95,14 +95,17 @@ class TokenFirewall:
                  final_system_tokens: int | None = None,
                  sample_context: str | None = None,
                  step_system_fn: Callable[[PlanStep], int] | None = None,
-                 tool_output_hint_fn: Callable[[PlanStep], int | None] | None = None):
+                 tool_output_hint_fn: Callable[[PlanStep], int | None] | None = None,
+                 step_input_fn: Callable[[PlanStep], str | None] | None = None):
         """overhead: the bounds (Ceiling). typical_overhead / step_overhead_fn:
         the typical values (Expected), clamped to the bounds so Expected <=
         Ceiling. final_system_tokens: S of the final call, which is sent
         without tool schemas (default: system_tokens). sample_context: the
         registry context this run reads and writes (default: task_type).
         step_system_fn: a step's own S (default: system_tokens).
-        tool_output_hint_fn: a step's known tool output size, or None."""
+        tool_output_hint_fn: a step's known tool output size, or None.
+        step_input_fn: a deterministic step's known input (a file path), or
+        None; its samples are kept per input and used once there are enough."""
         self.reg, self.base_caps, self.budget = registry, caps, budget
         self.overhead = overhead
         t = typical_overhead or overhead
@@ -115,6 +118,7 @@ class TokenFirewall:
         self.context = task_type if sample_context is None else sample_context
         self._step_system_fn = step_system_fn
         self._hint_fn = tool_output_hint_fn
+        self._input_fn = step_input_fn
         self.task_type, self.S, self.Q, self.q = task_type, system_tokens, task_tokens, coverage
         self.run_id = run_id or uuid.uuid4().hex[:12]
         self.spent = 0
@@ -143,7 +147,7 @@ class TokenFirewall:
         exp = estimate_expected(pending, self.caps, self.reg, self.S, self.Q, self.C,
                                 self.typical_overhead, self.S_final, self._step_overhead_fn,
                                 self.context, self._hint_fn, self._step_system_fn,
-                                self._occurrence)
+                                self._occurrence, self._input_key)
         ceil = estimate_ceiling(pending, self.caps, self.S, self.Q, self.C, self.overhead,
                                 self.S_final, self._step_system_fn)
         kind = "total" if not self._started else "remaining"
@@ -259,6 +263,9 @@ class TokenFirewall:
         (1 for the first web_search, 2 for the second, ...)."""
         return sum(1 for s in self.steps if s.tool == step.tool and s.step_id <= step.step_id)
 
+    def _input_key(self, step: PlanStep) -> str | None:
+        return None if self._input_fn is None else self._input_fn(step)
+
     def _S_of(self, step: PlanStep) -> int:
         return self.S if self._step_system_fn is None else self._step_system_fn(step)
 
@@ -268,7 +275,7 @@ class TokenFirewall:
         than this: a normal step can need several (a tool call, then a
         summary). The registry holds earlier runs only, so this run's own
         steps never shift the median it is compared with."""
-        st = self.reg.stats(step.tool, self.context, self._occurrence(step))
+        st = self.reg.stats(step.tool, self.context, self._occurrence(step), self._input_key(step))
         if st is None:
             return None
         return st.median.get("calls_per_step")
@@ -316,13 +323,13 @@ class TokenFirewall:
             step = steps.get(o.step_id)
             if step is None:
                 continue
-            tool, occ = step.tool, self._occurrence(step)
-            self.reg.add_sample(tool, "calls_per_step", o.calls, self.context, occ)
-            self.reg.add_sample(tool, "tool_output_tokens", o.raw_tool_output_tokens, self.context, occ)
+            tool, occ, key = step.tool, self._occurrence(step), self._input_key(step)
+            self.reg.add_sample(tool, "calls_per_step", o.calls, self.context, occ, key)
+            self.reg.add_sample(tool, "tool_output_tokens", o.raw_tool_output_tokens, self.context, occ, key)
             for out in o.llm_output_tokens:
-                self.reg.add_sample(tool, "llm_output_tokens", out, self.context, occ)
+                self.reg.add_sample(tool, "llm_output_tokens", out, self.context, occ, key)
             if o.tool_calls is not None:
-                self.reg.add_sample(tool, "tool_calls_per_step", o.tool_calls, self.context, occ)
+                self.reg.add_sample(tool, "tool_calls_per_step", o.tool_calls, self.context, occ, key)
         if self.final_output is not None:
             self.reg.add_sample(FINAL, "llm_output_tokens", self.final_output, self.context)
 
