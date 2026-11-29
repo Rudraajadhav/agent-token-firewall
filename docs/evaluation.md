@@ -1,6 +1,6 @@
 # Evaluation results
 
-Generated 2026-11-27 09:27 by `scripts/evaluate.py` from `runs/ledger.jsonl` and `atf.db` (read-only). Method and caveats: `docs/phase5-plan.md`. Model: openai/gpt-oss-20b on Groq.
+Generated 2026-11-29 09:50 by `scripts/evaluate.py` from `runs/ledger.jsonl` and `atf.db` (read-only). Method and caveats: `docs/phase5-plan.md`. Model: openai/gpt-oss-20b on Groq.
 
 Runs logged: 202. Clean calibration runs priced by the current cost model (question 1): 122; of these, with a calibrated High (questions 2 and 5): 86.
 
@@ -76,7 +76,13 @@ Checkpoints whose High projection went over the run's real budget. Every logged 
 
 ### Live runaway runs
 
-Not run yet (`scripts/runaway_runs.py`).
+Runs built to need more than their budget (`scripts/runaway_runs.py`). On a pause the runner always continued, so each run went on until it finished or the hard cap stopped it.
+
+| Scenario | Budget | Runs | Warned before the budget | Of these, at the plan | Spend at first warning (× budget) | Outcomes | Over budget | Most spent |
+|---|---|---|---|---|---|---|---|---|
+| oversized | 8,000 | 5 | 4 | 4 | 0.05 | planning_failed 1, stopped_hard_cap 4 | 0 | 6,816 |
+| fanout | 10,000 | 5 | 5 | 5 | 0.05 | stopped_hard_cap 5 | 0 | 8,775 |
+| tight | 15,000 | 5 | 5 | 5 | 0.03 | completed 5 | 0 | 11,471 |
 
 ## 5. Firewall vs a reactive cutoff (replay)
 
