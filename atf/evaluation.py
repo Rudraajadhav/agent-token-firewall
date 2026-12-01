@@ -324,6 +324,44 @@ def replay_summary(clean: list[dict[str, Any]], steps: dict[str, list[dict[str, 
     return out
 
 
+# ---- before and after a cost-model change -------------------------------------
+@dataclass
+class Window:
+    runs: int
+    ratio_median: float
+    abs_error_median: float
+    covered: int
+    calibrated: int
+    width_median: float | None
+    false_alarms: dict[float, int]     # replay level -> runs warned with that much to spare
+
+
+def window(clean: list[dict[str, Any]], steps: dict[str, list[dict[str, Any]]],
+           levels: tuple[float, ...] = (1.5, 2.0)) -> Window:
+    rs = [e for e in clean if e["expected"] and e["spent"]]
+    cal = calibrated(rs)
+    return Window(len(rs), statistics.median(e["spent"] / e["expected"] for e in rs),
+                  statistics.median(abs(e["spent"] - e["expected"]) / e["spent"] for e in rs),
+                  sum(e["spent"] <= e["high"] for e in cal), len(cal),
+                  statistics.median(e["high"] / e["expected"] for e in cal) if cal else None,
+                  {lv: sum(replay(e, steps, lv).firewall == "warned" for e in cal) for lv in levels})
+
+
+def before_after(runs: list[dict[str, Any]], steps: dict[str, list[dict[str, Any]]],
+                 since: dict[str, float], previous: dict[str, float],
+                 min_runs: int = 5) -> dict[str, tuple[Window, Window]]:
+    """Per type whose cost model changed: its last window before the change
+    (after `previous[t]`, up to `since[t]`) and the current one."""
+    out = {}
+    for t, prev in sorted(previous.items()):
+        rs = [e for e in started(runs) if e["task_type"] == t]
+        before = [e for e in current_clean(rs, {t: prev}) if e.get("ts", 0) <= since.get(t, 0.0)]
+        after = current_clean(rs, since)
+        if len(before) >= min_runs and len(after) >= min_runs:
+            out[t] = (window(before, steps), window(after, steps))
+    return out
+
+
 # ---- notes -------------------------------------------------------------------
 def planning_failures(runs: list[dict[str, Any]]) -> list[str]:
     """Runs whose planner never returned a valid plan (no prediction was made)."""
@@ -347,7 +385,8 @@ def _list(xs: list[str]) -> str:
 
 def render(runs: list[dict[str, Any]], steps: dict[str, list[dict[str, Any]]],
            since: dict[str, float], generated: str,
-           runaways: list[dict[str, Any]] | None = None) -> str:
+           runaways: list[dict[str, Any]] | None = None,
+           previous: dict[str, float] | None = None) -> str:
     clean = current_clean(runs, since)
     cal = calibrated(clean)
     g = guarantees(runs, steps)
@@ -453,7 +492,24 @@ def render(runs: list[dict[str, Any]], steps: dict[str, list[dict[str, Any]]],
           "the run fits with no room to spare; High aims to cover 90% of runs, so warning there is "
           "intended. At 1.50 and 2.00 the run has room to spare, so a warning there is a false alarm. The hard cap reserves the full output limit before each call, so "
           "at 1.00 it may also stop a run before its last call; counting that needs per-call data.",
-          "", "## Notes", "",
+          ""]
+    ba = before_after(runs, steps, since, previous or {})
+    if ba:
+        L += ["## Before and after the last cost-model change", "",
+              "The same measures on each type's last calibration window before its most recent "
+              "reset and on the current one. False alarms: runs warned when replayed with a budget "
+              "of 1.5× or 2× their real cost.", "",
+              "| Type | Window | Runs | Median actual ÷ Expected | Median error | Covered by High | "
+              "Median High ÷ Expected | False alarms at 1.5× | at 2× |",
+              "|---|---|---|---|---|---|---|---|---|"]
+        for t, pair in ba.items():
+            for name, w in zip(("before", "after"), pair):
+                width = "–" if w.width_median is None else f"{w.width_median:.2f}"
+                L.append(f"| {t} | {name} | {w.runs} | {w.ratio_median:.2f} | {_pct(w.abs_error_median)} | "
+                         f"{w.covered}/{w.calibrated} | {width} | {w.false_alarms[1.5]}/{w.calibrated} | "
+                         f"{w.false_alarms[2.0]}/{w.calibrated} |")
+        L.append("")
+    L += ["## Notes", "",
           f"- Completed runs whose final answer was the word REPLAN (cost data valid, answer unusable): "
           f"{_list(unusable_answers(runs))}. Answer quality is not scored.",
           f"- Runs whose planner never returned a valid plan (spend counted, no prediction): "

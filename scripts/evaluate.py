@@ -40,6 +40,22 @@ def load(db_path: Path, ledger_path: Path):
     return runs, steps, since
 
 
+def previous_resets(db_path: Path, since: dict[str, float]) -> dict[str, float]:
+    """Per type, when the calibration window before the current one began:
+    the reset before the latest one. Types reset only once are left out."""
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        out = {}
+        for t, start in since.items():
+            row = conn.execute("SELECT MAX(archived_at) FROM calibration_archive WHERE task_type IN (?, ?) "
+                               "AND archived_at < ?", (t, WARMUP_PREFIX + t, start - 1)).fetchone()
+            if row[0]:
+                out[t] = row[0]
+        return out
+    finally:
+        conn.close()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--db", default=str(ROOT / "atf.db"))
@@ -50,7 +66,8 @@ def main() -> int:
     runs, steps, since = load(Path(args.db), Path(args.ledger))
     rl = Path(args.runaway_ledger)
     runaways = run_entries(read_ledger(rl)) if rl.exists() else []
-    text = render(runs, steps, since, f"{datetime.now():%Y-%m-%d %H:%M}", runaways)
+    text = render(runs, steps, since, f"{datetime.now():%Y-%m-%d %H:%M}", runaways,
+                  previous_resets(Path(args.db), since))
     Path(args.out).write_text(text)
     print(text)
     print(f"\nwritten to {args.out}")

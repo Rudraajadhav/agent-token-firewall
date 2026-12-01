@@ -173,11 +173,25 @@ code { font-family: var(--mono); font-size: 0.86em; }
 </section>
 
 <section>
+  <div class="eyebrow">After the evaluation · fix of 2026-11-29</div>
+  <h2>Per-file statistics fixed the bias, not the false alarms</h2>
+  <p>file_qa was over-predicted because whether the model re-reads a file depends on the file, and one pooled median priced all files alike. The firewall now keeps each known file's own read behaviour, and file_qa was re-calibrated on 40 new tasks. Other task types never read files, so their predictions did not change.</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>file_qa</th><th>Runs</th><th>Median actual ÷ Expected</th><th>Median error</th><th>Covered by High</th><th>High ÷ Expected</th><th>False alarms, 1.5× budget</th><th>at 2×</th></tr></thead>
+    <tbody>
+      <tr><td>Before the fix</td><td>27</td><td>0.72</td><td>40%</td><td>18 / 18</td><td>1.19</td><td class="w">13 / 18</td><td class="w">10 / 18</td></tr>
+      <tr><td>After the fix</td><td>36</td><td class="good">0.98</td><td class="good">10%</td><td>26 / 27</td><td class="w">2.14</td><td class="w">20 / 27</td><td class="w">17 / 27</td></tr>
+    </tbody>
+  </table></div>
+  <p class="note">The typical prediction is now right. The spread is not: even for the same file, the model sometimes reads it twice, which doubles the cost, so real costs cluster near 1× and 2× of Expected. A High that covers 90% of runs has to reach about 2×, so runs with 50% to spare are still warned. That variation comes from the model, not the predictor.</p>
+</section>
+
+<section>
   <div class="eyebrow">Limits</div>
   <h2>Where it falls short</h2>
   <ul class="limits">
-    <li class="sev"><strong>False alarms on two task types.</strong><span>With 50% of the budget to spare, file_qa runs were still warned 13 times in 18 and web_calc 13 in 21; direct 0 in 24 and web_fact 2 in 23. The cause is file_qa's over-prediction and web_calc's spread. Fixing either means changing the cost model, which was frozen for the whole data collection.</span></li>
-    <li class="sev"><strong>A planner bug the firewall can't see coming.</strong><span>On some log-file tasks the model wrote broken JSON for its plan, twice in a row, four times in all. Each attempt is rejected, returns no usage, and is charged at its worst case (1,402 tokens), so the run spends 2,804 tokens and stops with no plan to price.</span></li>
+    <li class="sev"><strong>False alarms on two task types.</strong><span>With 50% of the budget to spare, web_calc runs were warned 13 times in 21 and file_qa 20 in 27 (after the fix above); direct 0 in 24 and web_fact 2 in 23. Both come from the agent's own variation: how many searches it makes and how large the results are, and whether it re-reads a file.</span></li>
+    <li class="sev"><strong>Model output the provider rejects.</strong><span>gpt-oss sometimes writes a plan with a stray quote, or calls a tool by a name with an internal token attached (<code>calculator&lt;|channel|&gt;commentary</code>). Each rejected call returns no usage and is charged at its worst case. A repair for the plan defect was added on 2026-11-29; the tool-name defect stopped two of the 40 re-calibration runs at the hard cap.</span></li>
     <li><strong>Answers are not scored.</strong><span>One completed run (web_calc-041) answered with the word "REPLAN" instead of an answer. Its cost data is valid; the answer is not.</span></li>
     <li><strong>Cold start.</strong><span>Until a task type has 9 calibration runs, High falls back to the Ceiling, and 44 of 104 such runs paused at the plan. After calibration, 8 of 95 normal runs paused.</span></li>
     <li><strong>Narrow test.</strong><span>One model, one provider, four task types. Coverage holds for tasks like these; a new kind of task needs its own calibration runs.</span></li>

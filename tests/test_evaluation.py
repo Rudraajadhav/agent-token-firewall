@@ -160,3 +160,19 @@ def test_script_reads_the_database_without_changing_it(tmp_path):
     runs, steps, since = mod.load(db, ledger)
     assert db.read_bytes() == before
     assert [s["spent_after"] for s in steps["blow"]] == [2_000] and since == {"t": 0.0}
+
+
+def test_before_after_compares_the_two_windows():
+    from atf.evaluation import before_after
+    old = [run(f"o{i}", spent=500, expected=1_000, high=600, ts=50 + i) for i in range(5)]
+    new = [run(f"n{i}", spent=1_000, expected=1_000, high=2_000, ts=150 + i) for i in range(5)]
+    ancient = [run("a", spent=9_999, expected=1, high=1, ts=10)]
+    ba = before_after(ancient + old + new, {}, {"t": 100}, {"t": 40})
+    before, after = ba["t"]
+    assert (before.runs, before.ratio_median, before.abs_error_median) == (5, 0.5, 1.0)
+    assert (after.runs, after.ratio_median, after.width_median) == (5, 1.0, 2.0)
+    assert before.false_alarms[1.5] == 0 and after.false_alarms[1.5] == 5   # High 600 < 750; 2,000 > 1,500
+    assert before_after(old + new, {}, {"t": 100}, {}) == {}                 # no earlier reset
+    assert before_after(old[:4] + new, {}, {"t": 100}, {"t": 40}) == {}      # too few runs before
+    text = render(old + new, {}, {"t": 100}, "now", [], {"t": 40})
+    assert "## Before and after" in text and "| t | before | 5 | 0.50 |" in text
