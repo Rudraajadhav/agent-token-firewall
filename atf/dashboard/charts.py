@@ -1,7 +1,7 @@
 """Altair charts for the dashboard (pure functions of the View).
 
-Palette: validated categorical slots 1 (blue) and 2 (orange), with separate
-light and dark steps. Text never wears a series color; the budget is drawn
+Palette: the dashboard's spend (teal) and High (amber), matching atf/dashboard/ui.py,
+with separate light and dark steps. Text never wears a series color; the budget is drawn
 in primary ink. One y-axis (tokens) per chart.
 """
 from __future__ import annotations
@@ -12,10 +12,10 @@ import pandas as pd
 from .state import View
 
 PALETTE = {
-    "light": {"spent": "#2a78d6", "high": "#eb6834", "ink": "#0b0b0b", "ink2": "#52514e",
-              "muted": "#898781", "grid": "#e1e0d9", "surface": "#fcfcfb", "track": "#cde2fb"},
-    "dark": {"spent": "#3987e5", "high": "#d95926", "ink": "#ffffff", "ink2": "#c3c2b7",
-             "muted": "#898781", "grid": "#2c2c2a", "surface": "#1a1a19", "track": "#184f95"},
+    "light": {"spent": "#0E7C7B", "high": "#B7791F", "ink": "#15202B", "ink2": "#4A5868",
+              "muted": "#8494A6", "grid": "#D5DDE5", "surface": "#FFFFFF", "track": "#DCE3EA"},
+    "dark": {"spent": "#2FB5AF", "high": "#E3A43F", "ink": "#E7EEF5", "ink2": "#A9B6C4",
+             "muted": "#6F7F90", "grid": "#2A3744", "surface": "#151E27", "track": "#22303D"},
 }
 SPENT, PROJECTED = "Spent so far", "Projected total"
 

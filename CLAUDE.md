@@ -112,7 +112,7 @@ returns a short note instead of a second copy, and the registry still gets the r
 
 ```bash
 .venv/bin/pip install -e ".[dev,langgraph]"
-.venv/bin/pytest -q                       # 1175 tests, must stay green
+.venv/bin/pytest -q                       # 1183 tests, must stay green
 .venv/bin/python examples/offline_demo.py
 .venv/bin/python scripts/evaluate.py      # Phase 5 report -> docs/evaluation.md (read-only)
 .venv/bin/python scripts/runaway_runs.py  # live runaway runs (--plan: list only); ~150 requests,
@@ -161,9 +161,12 @@ reasoning-token bias remains); rejected calls are charged at worst case but logg
 - Offline mode is always labelled "Simulated scenario"; rows it adds are recorded in the
   session copy's `dashboard_synthetic` table and shown as synthetic.
 - Streamlit reloads only `app.py` on save; restart the server after editing `atf/`.
+- Theme in `.streamlit/config.toml`; page CSS, the budget meter and figures in
+  `atf/dashboard/ui.py` (same colours). Plain names on screen: Expected = "Typical cost",
+  High = "9 in 10 runs stay under", Ceiling = "Worst case".
 
 ## Phases
 
 1 core (done) · 2 LangGraph adapter with Groq (done) · 3 cold start (done 2026-11-26: suite finished, 202 runs) ·
-4 dashboard (done: `.venv/bin/streamlit run dashboard/app.py`) · 5 evaluation (started:
+4 dashboard (done, redesigned 2026-12-02 with a Results view: `.venv/bin/streamlit run dashboard/app.py`) · 5 evaluation (started:
 `atf/evaluation.py`, `scripts/evaluate.py`; plan and decisions in `docs/phase5-plan.md`).

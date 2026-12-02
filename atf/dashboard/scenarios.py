@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass, field
+from typing import Callable
 
 from ..config import Caps
-from ..fake_llm import FakeProvider, make_fake_tool
+from ..fake_llm import FakeBadRequest, FakeProvider, make_fake_tool
 from ..langgraph_adapter import EventHandler, FirewalledAgent, PauseHandler
 from ..registry import Registry
 
@@ -36,6 +37,28 @@ class Scenario:
     tool_tokens: dict[str, int] = field(default_factory=lambda: dict(NORMAL_SIZES))
     calls_per_step: dict[int, int] = field(default_factory=dict)
     hint: str = ""
+    script: Callable[[], list] | None = None   # scripted model replies before the cooperative ones
+    dedupe: bool = False                       # file_reader answers a re-read with a short note
+
+
+def leaked_tool_name(tool: str, args: dict) -> FakeBadRequest:
+    """The provider's 400 for gpt-oss's leaked tool name (seen live on Groq)."""
+    import json
+    gen = json.dumps({"name": f"{tool}<|channel|>commentary", "arguments": args})
+    return FakeBadRequest(
+        "Error code: 400 - {'error': {'message': \"attempted to call tool "
+        f"'{tool}<|channel|>commentary' which was not in request.tools\", 'type': "
+        f"'invalid_request_error', 'code': 'tool_use_failed', 'failed_generation': {gen!r}}}}}")
+
+
+def glitch_script() -> list:
+    return [("plan", [("file_reader", "Read sales.csv", True),
+                      ("calculator", "Add up the north region's revenue", True)]),
+            ("tool", "file_reader", {"path": "sales.csv"}, 30),
+            ("tool", "file_reader", {"path": "sales.csv"}, 30),          # reads it again
+            ("text", "Read the file.", 40),
+            leaked_tool_name("calculator", {"expression": "22420 + 19870 + 23105"}),
+            ("text", "The north region's revenue is 65,395.", 40)]
 
 
 SCENARIOS = [
@@ -43,7 +66,7 @@ SCENARIOS = [
              "Read a file, then compute a total. Every step behaves as the registry expects.",
              "Read sales.csv and compute the total revenue for the north region.",
              budget=5_500, plan=("file_reader", "calculator"),
-             hint="With calibration data (Prepare demo data) this run never pauses."),
+             hint="After Add practice runs, this run finishes without a pause."),
     Scenario("oversized", "Oversized tool output",
              "The file is far larger than usual: 6,000 tokens, truncated to the 1,500-token cap. "
              "The projection jumps after step 1.",
@@ -69,6 +92,13 @@ SCENARIOS = [
              tool_tokens={**NORMAL_SIZES, "file_reader": 6_000}, calls_per_step={1: 9},
              hint="Choose Continue on every pause to watch the hard cap stop the run "
                   "before it crosses the budget."),
+    Scenario("glitch", "Model glitches",
+             "Two habits of the real model (gpt-oss on Groq): it reads the same file twice, and "
+             "it sends a tool call whose name has an internal token stuck to it.",
+             "Read sales.csv and compute the total revenue for the north region.",
+             budget=5_500, plan=("file_reader", "calculator"), script=glitch_script, dedupe=True,
+             hint="The second read gets a short note instead of the file, and the broken call is "
+                  "repaired. Both show up in the plan's notes and in What happened."),
 ]
 BY_KEY = {s.key: s for s in SCENARIOS}
 
@@ -78,7 +108,11 @@ def build_agent(scenario: Scenario, registry: Registry, on_pause: PauseHandler,
                 ) -> FirewalledAgent:
     sizes = tool_tokens or scenario.tool_tokens
     tools = [make_fake_tool(name, arg, sizes[name]) for name, arg in TOOL_ARGS.items()]
-    provider = FakeProvider([], auto_plan=lambda task: list(scenario.plan),
+    if scenario.dedupe:
+        for t in tools:
+            if t.name == "file_reader":
+                t.metadata = {"deterministic": True, "dedupe": True}
+    provider = FakeProvider(scenario.script() if scenario.script else [], auto_plan=lambda task: list(scenario.plan),
                             calls_per_step=scenario.calls_per_step, summary_tokens=40,
                             answer=f"(simulated answer for: {scenario.task})")
     return FirewalledAgent(registry, tools, CAPS, llm_factory=provider.factory,

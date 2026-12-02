@@ -447,7 +447,10 @@ PauseHandler = Callable[[Report], "Option | tuple[Option, int]"]
 class Event:
     """A milestone of a run, for observers such as the dashboard.
 
-    kind: plan | step_start | call | step | replan | pause | choice | finish.
+    kind: plan | step_start | call | step | replan | pause | choice | finish,
+    plus repair (a rejected model output was repaired and used: data `what` is
+    "plan" or "tool call") and repeat_read (a second read of an input got a
+    short note: data `path`, `step_id`).
     Every event carries a snapshot of the firewall: spent, budget, tier,
     steps (the current plan), done (finished step ids) and predicted
     (tokens per pending step, from the latest projection).
@@ -706,6 +709,7 @@ class _Run:
                 if plan is not None:
                     self.plan_repairs += 1
                     log.warning("planner output repaired (the rejected call stays charged at worst case)")
+                    self._emit("repair", what="plan", step_id=None)
                     return plan
         return None
 
@@ -784,6 +788,7 @@ class _Run:
                 # real output size (it describes the tool, not this context).
                 note = REPEAT_READ_NOTE.format(path=key[1])
                 self.repeat_reads += 1
+                self._emit("repeat_read", path=key[1], step_id=step.step_id)
                 raw_total += self.read_inputs[key]
                 kept = ENC.decode(ENC.encode(note, disallowed_special=())[:room])
                 room -= count_text(kept)
@@ -830,6 +835,7 @@ class _Run:
                     if args is not None:   # the call stays charged at worst case
                         self.tool_repairs += 1
                         log.warning("executor tool name repaired (the rejected call stays charged)")
+                        self._emit("repair", what="tool call", step_id=step.step_id, tool=step.tool)
                         calls = [{"name": step.tool, "args": args, "id": f"repaired-{self.tool_repairs}",
                                   "type": "tool_call"}]
                         self.msgs.append(AIMessage("", tool_calls=calls))

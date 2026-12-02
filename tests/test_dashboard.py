@@ -253,7 +253,7 @@ def test_page_renders_simulated_label_and_runs(tmp_path):
         time.sleep(0.05)
     at.run()
     assert not at.exception
-    assert any(m.label == "Spent" for m in at.metric)
+    assert any("atf-meter" in m.value for m in at.markdown)      # the budget meter
     h = at.session_state["handle"]
     h.cancel()
     h.done.wait(10)

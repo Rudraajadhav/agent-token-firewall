@@ -251,11 +251,12 @@ metric (or after 15 runs).
 .venv/bin/streamlit run dashboard/app.py
 ```
 
-- **Simulated mode** (default, labelled on screen): six scripted scenarios
+- **Simulated mode** (default, labelled on screen): seven scripted scenarios
   run offline with a fake model and fake tools. They cover a normal run, an
-  oversized tool output, a retry loop, a fan-out, answering directly, and
-  the hard cap. Predictions come from a session copy of `atf_demo.db`.
-  *Prepare demo data* adds 10 synthetic Normal runs to that copy, so High is
+  oversized tool output, a retry loop, a fan-out, answering directly, the
+  hard cap, and *Model glitches* (a repaired tool call and a skipped re-read,
+  decisions 19 and 20). Predictions come from a session copy of `atf_demo.db`.
+  *Add practice runs* adds 10 synthetic Normal runs to that copy, so High is
   calibrated and the Normal run passes while the runaways pause. Everything
   offline mode adds is marked synthetic in the history, the registry view
   and the calibration note.
@@ -263,13 +264,18 @@ metric (or after 15 runs).
   snapshot of `atf.db` (Phase 3 calibration), paced by its own limiter
   (150 requests/day, in `runs/dashboard_quota.json`). It shares Groq's daily
   quota with the batch, and the page says so.
-- The page shows the plan with predicted and actual tokens per step,
-  Spent/Expected/High/Ceiling against the budget, spend per LLM call with
-  the projected total at each checkpoint, and the pause screen (design doc
-  §11). The pause screen gives the reason, a confidence note, and every
-  option with its worst-case cost. When a run finishes, the strip leads with
-  the **Actual** token total, compared with the upfront Expected, High and
-  Ceiling.
+- **Run view** (redesigned 2026-12-02): a one-sentence headline in plain
+  words, a budget meter (spend against the budget, with Expected, High and
+  the Ceiling marked on one scale), the five figures under plain names
+  ("Typical cost", "9 in 10 runs stay under", "Worst case"), the plan with
+  predicted and actual tokens and notes for repairs and skipped re-reads, a
+  numbered *What happened* story, spend per LLM call with the projected
+  total, and the pause screen (design doc §11) with every option's
+  worst-case cost. *How it works* explains the three checks for newcomers.
+- **Results view:** the Phase 5 evaluation, read live from `runs/*.jsonl`
+  and `atf.db` (read-only, `atf/evaluation_data.py`): guarantees, prediction
+  accuracy and coverage per task type, the runaway runs, the comparison with
+  a simple cutoff, and how often the 2026-12-02 fixes fired.
 - The dashboard never writes to `atf_demo.db` or `atf.db`; tests check both
   files are byte-for-byte unchanged.
 

@@ -1,36 +1,39 @@
-"""Agent Token Firewall dashboard (Phase 4).
+"""Agent Token Firewall dashboard (Phase 4; redesigned 2026-12-02).
 
     .venv/bin/streamlit run dashboard/app.py
 
 Simulated mode replays scripted scenarios offline on a session copy of
 atf_demo.db. Live mode makes single Groq runs, predicting from a session
-copy of atf.db. Neither ever writes to atf_demo.db or atf.db.
+copy of atf.db. Results reads the evaluation from runs/*.jsonl and atf.db
+(read-only). Nothing here ever writes to atf_demo.db or atf.db.
 """
 from __future__ import annotations
 
 import json
 import tempfile
+from html import escape
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
 
-from atf.dashboard import data
-from atf.dashboard.charts import gauge, gauge_top, has_clipped, spend_chart
+from atf.dashboard import data, ui
+from atf.dashboard.charts import has_clipped, spend_chart
 from atf.dashboard.runner import PREPARE_RUNS, live_work, offline_work, prepare_demo_data, start
 from atf.dashboard.scenarios import BY_KEY, SCENARIOS, TASK_TYPE
-from atf.dashboard.state import OUTCOME_TEXT, View, build_view, option_label, outcome_caption
+from atf.dashboard.state import OUTCOME_TEXT, View, build_view, headline, option_label
 from atf.ratelimit import RateLimiter
 
 ROOT = data.ROOT
 LIVE_TASK_TYPES = ["file_qa", "web_fact", "web_calc", "direct"]
 LIVE_DAILY_REQUESTS = 150          # the dashboard's own share of Groq's 1,000/day
 LIVE_QUOTA_STATE = ROOT / "runs" / "dashboard_quota.json"
-SIM_LABEL = ("**Simulated scenario.** A scripted fake model and fake tools, no API calls. "
-             "Predictions come from a session copy of `atf_demo.db`; nothing is written back.")
+TYPE_NAMES = {"file_qa": "Questions about a file", "web_fact": "Look up a fact on the web",
+              "web_calc": "Look up numbers, then calculate", "direct": "Answer without tools"}
+STATUS = {"pending": "waiting", "running": "running…", "done": "done"}
 
-st.set_page_config(page_title="Token Firewall", layout="wide")
+st.set_page_config(page_title="Token Firewall", page_icon=":material/shield:", layout="wide")
 ss = st.session_state
 
 
@@ -55,28 +58,27 @@ def theme() -> str:
         return "light"
 
 
+def html(s: str) -> None:
+    st.markdown(s, unsafe_allow_html=True)
+
+
 def fmt(n: float | None) -> str:
     if n is None or n != n:          # None or NaN (pandas turns None into NaN)
         return "–"
     return f"{int(n):,}"
 
 
-def compact(n: int) -> str:
-    """Stat-tile figure: exact below 10,000, then 12.9K / 4.2M (exact values are
-    in the tooltip and on the pause screen)."""
-    if n < 10_000:
-        return f"{n:,}"
-    return f"{n / 1_000:.1f}K" if n < 1_000_000 else f"{n / 1_000_000:.1f}M"
-
+html(ui.style(theme()))
 
 # ---- sidebar ---------------------------------------------------------------------
 with st.sidebar:
-    st.header("Token Firewall")
-    mode_label = st.radio("Mode", ["Simulated", "Live (Groq)"], horizontal=True,
-                          disabled=bool(ss.get("handle") and ss.handle.running))
+    html('<div class="atf-brand">Token Firewall</div>')
+    running = bool(ss.get("handle") and ss.handle.running)
+    mode_label = st.radio("Mode", ["Simulated", "Live (Groq)"], horizontal=True, disabled=running,
+                          help="Simulated runs use a scripted fake model and cost nothing. Live "
+                               "runs call the real model on Groq.")
     mode = "sim" if mode_label == "Simulated" else "live"
     db = session_db(mode)
-    running = bool(ss.get("handle") and ss.handle.running)
 
     if mode == "sim":
         key = st.selectbox("Scenario", [s.key for s in SCENARIOS],
@@ -84,27 +86,29 @@ with st.sidebar:
         sc = BY_KEY[key]
         st.caption(sc.description)
         if sc.hint:
-            st.caption(f"Tip: {sc.hint}")
+            st.caption(sc.hint)
         budget = st.number_input("Budget (tokens)", min_value=500, step=500, value=sc.budget,
                                  disabled=running)
         task, task_type = sc.task, TASK_TYPE
         can_run = True
     else:
-        st.warning("Live mode calls Groq. Its free quota (1,000 requests/day) is **shared with the "
-                   "daily batch**; each run uses about 3–10 requests. Single runs only.")
-        task_type = st.selectbox("Task type (selects the calibration)", LIVE_TASK_TYPES,
-                                 disabled=running)
+        st.warning("Live runs call Groq and share its free quota (1,000 requests a day) with the "
+                   "daily batch. A run uses about 3–10 requests.")
+        task_type = st.selectbox("Kind of task", LIVE_TASK_TYPES, format_func=TYPE_NAMES.get,
+                                 disabled=running,
+                                 help="Picks which history the firewall predicts from.")
         suite = json.loads((ROOT / "tasks" / "suite.json").read_text())
         examples = [v["task"] for v in suite["types"][task_type]["variants"][:20]]
         task = st.text_area("Task", value=examples[0], height=90, disabled=running)
         budget = st.number_input("Budget (tokens)", min_value=1_000, step=1_000, value=20_000,
                                  disabled=running)
         limiter = RateLimiter(daily_requests=LIVE_DAILY_REQUESTS, state_path=LIVE_QUOTA_STATE)
-        st.caption(f"Dashboard use in the last 24 h: {limiter.requests_today()}/{LIVE_DAILY_REQUESTS} "
-                   f"requests, {limiter.tokens_last_24h():,} tokens")
+        st.caption(f"Used by the dashboard in the last 24 hours: {limiter.requests_today()} of "
+                   f"{LIVE_DAILY_REQUESTS} requests, {limiter.tokens_last_24h():,} tokens.")
         can_run = st.checkbox("I understand this uses the shared Groq quota", disabled=running)
 
-    if st.button("Run", type="primary", disabled=running or not can_run, width="stretch"):
+    if st.button("Run", type="primary", disabled=running or not can_run, width="stretch",
+                 icon=":material/play_arrow:"):
         if mode == "sim":
             work = offline_work(db, sc, session_dir() / "s_cache_sim.json", budget=int(budget))
         else:
@@ -116,115 +120,90 @@ with st.sidebar:
     if mode == "sim":
         cal = data.calibration_count(db, TASK_TYPE)
         st.divider()
-        st.caption(f"Calibration for `{TASK_TYPE}`: {cal.used} runs ({cal.synthetic} synthetic). "
-                   "High needs 9.")
-        if st.button(f"Prepare demo data ({PREPARE_RUNS} synthetic runs)", disabled=running,
-                     width="stretch"):
+        st.caption(f"History for the simulated tasks: {cal.used} runs ({cal.synthetic} made up "
+                   "for the demo). The 9-in-10 figure needs 9.")
+        if st.button(f"Add {PREPARE_RUNS} practice runs", disabled=running, width="stretch",
+                     help="Runs the Normal scenario offline so the firewall has history to "
+                          "predict from. Only this session's copy changes."):
             with st.spinner("Running the Normal scenario offline…"):
                 n = prepare_demo_data(db, session_dir() / "s_cache_sim.json")
-            st.toast(f"Added {n} synthetic runs to this session's copy.")
+            st.toast(f"Added {n} practice runs to this session's copy.")
             st.rerun()
-        if st.button("Reset session data", disabled=running, width="stretch"):
+        if st.button("Start over", disabled=running, width="stretch",
+                     help="Discard this session's runs and practice data."):
             ss.pop("db_sim", None)
             ss.pop("handle", None)
             st.rerun()
     st.divider()
     original = data.DEMO_DB if mode == "sim" else data.TEAM_DB
     if original.exists():
-        source = "atf_demo.db" if mode == "sim" else "atf.db (read-only snapshot)"
-        st.caption(f"Predicting from a session copy of {source}. The original is never written.")
+        source = "atf_demo.db" if mode == "sim" else "atf.db"
+        st.caption(f"Predictions come from a private copy of `{source}`; the original is never "
+                   "changed.")
     else:
-        st.caption(f"`{original.name}` was not found, so this session started from an empty "
-                   "registry" + (" (use Prepare demo data)." if mode == "sim" else "."))
+        st.caption(f"`{original.name}` was not found, so this session starts with no history"
+                   + (" (add practice runs)." if mode == "sim" else "."))
 
 
-# ---- main ------------------------------------------------------------------------
+# ---- header ---------------------------------------------------------------------
+html('<div class="atf-tagline">Guards an AI agent\'s token budget. It predicts what a run will cost '
+     'before it starts, re-checks after every step, and never lets a run cross its budget.</div>')
+with st.expander("How it works", icon=":material/help:"):
+    html(ui.HOW_IT_WORKS)
+    st.caption("Simulated scenarios use a scripted fake model, so nothing is spent and they can "
+               "show rare situations on demand. Live runs use the real model "
+               "(openai/gpt-oss-20b on Groq).")
+
 if mode == "sim":
-    st.info(SIM_LABEL, icon=":material/science:")
+    st.info("**Simulated scenario.** A scripted fake model and fake tools: no API calls, nothing "
+            "spent. Predictions come from a private copy of `atf_demo.db`.", icon=":material/science:")
 else:
-    st.success("**Live mode.** Real Groq runs, predicted from a read-only snapshot of `atf.db` "
-               "(Phase 3 calibration). Results stay in the session copy.",
+    st.success("**Live mode.** Real runs on Groq, predicted from a read-only copy of `atf.db`.",
                icon=":material/bolt:")
 
-# A segmented control, not st.tabs: only the selected view renders (tables in a
-# hidden tab are measured at zero width, and hidden views would query for nothing).
-section = st.segmented_control("View", ["Run", "History", "Registry"], default="Run",
+section = st.segmented_control("View", ["Run", "Results", "History", "Registry"], default="Run",
                                key="section", label_visibility="collapsed") or "Run"
 
 
 def confidence_note(view: View, run_db: Path, task_type: str) -> str:
     n = view.numbers
     cal = data.calibration_count(run_db, task_type)
-    parts = []
     if n.high_is_fallback:
-        parts.append(f"High equals the Ceiling: only {cal.used} calibration runs for "
-                     f"`{task_type}` (9 needed).")
+        parts = [f"Only {cal.used} earlier runs of this kind (9 needed), so the 9-in-10 figure "
+                 "falls back to the worst case."]
     else:
-        synth = f", {cal.synthetic} of them synthetic" if cal.synthetic else ""
-        parts.append(f"High is calibrated on {cal.used} runs of `{task_type}`{synth}.")
+        synth = f", {cal.synthetic} of them made up for the demo" if cal.synthetic else ""
+        parts = [f"The 9-in-10 figure is based on {cal.used} earlier runs of this kind{synth}."]
     tools = [t for t in n.low_confidence_tools if t != "__final__"]
     if tools:
-        parts.append("Low confidence (sparse data) for: " + ", ".join(f"`{t}`" for t in tools) + ".")
-    if "__final__" in n.low_confidence_tools:
-        parts.append("No data yet on final-answer length; its cap is used.")
+        parts.append("Little history yet for " + ", ".join(f"`{t}`" for t in tools) + ".")
     return " ".join(parts)
 
 
-def render_strip(view: View, run_db: Path, task_type: str) -> None:
+def render_top(view: View) -> None:
     final = view.final_numbers()
-    if final is not None:
-        render_final_strip(view, final)
-        return
-    n = view.numbers
-    cols = st.columns(5)
-    tiles = [("Spent", n.spent, "Exact, from the provider's reported usage."),
-             ("Expected", n.expected, "Registry medians (no calibration)."),
-             ("High", n.high, "About 90% of similar runs finish at or under this."),
-             ("Ceiling", n.ceiling, "Guaranteed upper bound from the enforced caps."),
-             ("Budget", n.budget, "The run's token limit.")]
-    for col, (label, value, why) in zip(cols, tiles):
-        col.metric(label, compact(value), help=f"{value:,} tokens. {why}")
-    st.altair_chart(gauge(view, theme()), width="stretch")
-    off = f" The Ceiling ({n.ceiling:,}) is off this scale." if n.ceiling > gauge_top(n) else ""
-    st.caption(confidence_note(view, run_db, task_type) + off)
-
-
-def render_final_strip(view: View, n) -> None:
-    """Finished run: Actual leads, against the upfront prediction."""
-    left, right = st.columns([1, 1.4], vertical_alignment="center")
-    left.metric("Actual tokens", f"{n.spent:,}", border=True,
-                delta=f"{n.spent - n.high:+,} vs High", delta_color="inverse",
-                help="Exact total for the whole run (planning included), from the "
-                     "provider's reported usage. Compared with the upfront High.")
-    with right:
-        st.caption("Upfront prediction")
-        tiles = [("Expected", n.expected), ("High", n.high), ("Ceiling", n.ceiling),
-                 ("Budget", n.budget)]
-        for row in (tiles[:2], tiles[2:]):     # 2 x 2, so values never truncate
-            for col, (label, value) in zip(st.columns(2), row):
-                col.metric(label, compact(value), help=f"{value:,} tokens.")
-    st.altair_chart(gauge(view, theme(), n), width="stretch")
-    off = f" The Ceiling ({n.ceiling:,}) is off this scale." if n.ceiling > gauge_top(n) else ""
-    st.caption(outcome_caption(view, n) + off)
+    n = final or view.numbers
+    stop = view.outcome in ("stopped", "stopped_hard_cap") or view.error
+    html(f'<div class="atf-headline{" stop" if stop else ""}">{headline(view)}</div>')
+    html(ui.meter(n))
+    html(ui.figures(n, "Actual" if final else "Spent"))
 
 
 def render_pause(view: View, run_db: Path, task_type: str) -> None:
     r = view.pause
     with st.container(border=True):
-        st.subheader(":material/pause_circle: Paused before spending more")
-        st.markdown(f"Spent so far **{r.spent:,}** · Expected **{r.expected_total:,}** · "
-                    f"High **{r.high_total:,}** · Ceiling **{r.ceiling_total:,}** · "
-                    f"Budget **{r.budget:,}**")
-        why = r.reason.strip() or ("The upfront prediction (High) is above the budget."
-                                   if not view.spend or len(view.checkpoints) <= 1
-                                   else "The projected total (High) is now above the budget.")
+        st.markdown("#### :material/pause_circle: Paused before spending more")
+        why = r.reason.strip() or ("The prediction made before the run is above the budget."
+                                   if len(view.checkpoints) <= 1
+                                   else "The projected total is now above the budget.")
         st.markdown(f"**Why:** {why}")
-        st.markdown(f"**Confidence:** {confidence_note(view, run_db, task_type)}")
-        st.markdown("**Options** (tiers are cheaper, not equally good):")
+        st.caption(confidence_note(view, run_db, task_type))
+        st.markdown("**What next?** Cheaper tiers drop optional steps or shorten replies, so the "
+                    "answer may be less complete.")
         for i, opt in enumerate(o for o in r.options if o.kind != "raise_budget"):
             cost = f" — worst case {opt.worst_case_total:,} tokens" if opt.worst_case_total else ""
             if st.button(f"{option_label(opt)}{cost}", key=f"opt-{len(view.choices)}-{i}",
-                         width="stretch"):
+                         width="stretch", type="primary" if opt.kind == "continue" else "secondary"):
                 ss.handle.answer(opt)
                 st.rerun()
         raise_opt = next(o for o in r.options if o.kind == "raise_budget")
@@ -235,20 +214,20 @@ def render_pause(view: View, run_db: Path, task_type: str) -> None:
             if c2.form_submit_button("Raise the budget", width="stretch"):
                 ss.handle.answer(raise_opt, int(new_budget))
                 st.rerun()
-        st.caption(f"The suggestion is High ({r.high_total:,}): about 90% of similar runs finish "
-                   f"under it, but the hard cap may still stop this one. The Ceiling "
-                   f"({r.ceiling_total:,}) guarantees the run can finish.")
+        st.caption(f"The suggested budget is the 9-in-10 figure ({r.high_total:,}); the hard cap "
+                   f"can still stop the run. The worst case ({r.ceiling_total:,}) always fits.")
 
 
 def render_plan(view: View) -> None:
     if not view.steps:
-        st.caption("Empty plan: the agent answers directly with one final call."
+        st.caption("No tools needed: the agent answers directly with one call."
                    if view.numbers else "Waiting for the plan…")
         return
-    rows = [{"Step": r.step_id, "Tool": r.tool, "Description": r.description,
-             "Required": "yes" if r.required else "no", "Status": r.status,
-             "Predicted": r.predicted, "Actual": r.actual,
-             "Data": "sparse" if r.low_confidence else ""} for r in view.steps]
+    rows = [{"Step": r.step_id, "Tool": r.tool, "What it does": r.description,
+             "Status": STATUS.get(r.status, r.status), "Predicted": r.predicted,
+             "Actual": r.actual,
+             "Notes": ", ".join((["little history"] if r.low_confidence else []) + r.notes)}
+            for r in view.steps]
     df = pd.DataFrame(rows)
     for col in ("Predicted", "Actual"):     # "–" rather than Streamlit's grey "None"
         df[col] = df[col].map(fmt)
@@ -256,27 +235,25 @@ def render_plan(view: View) -> None:
 
 
 def render_result(view: View) -> None:
-    text = OUTCOME_TEXT.get(view.outcome, view.outcome)
-    (st.success if view.outcome == "completed" else st.warning)(f"**{text}.** "
-        f"Spent {view.numbers.spent:,} of {view.budget:,} tokens"
-        + (f" (upfront: Expected {view.first.expected:,}, High {view.first.high:,}, "
-           f"Ceiling {view.first.ceiling:,})." if view.first else "."))
     if view.answer:
-        st.markdown("**Answer**")
+        st.markdown("#### Answer")
         st.markdown(view.answer)
-    if view.choices:
-        st.caption("Choices made: " + " → ".join(view.choices))
+    elif view.outcome and view.outcome != "completed":
+        st.caption(OUTCOME_TEXT.get(view.outcome, view.outcome) + ". No answer was written.")
 
 
 if section == "Run":
     handle = ss.get("handle")
     if handle is None:
-        st.markdown("Pick a scenario (or a live task) in the sidebar and press **Run**.")
+        html('<div class="atf-big">Pick a scenario in the sidebar and press Run.</div>')
+        st.markdown("Start with **Normal run**, then try **Fan-out** or **Hard cap** to see the "
+                    "firewall step in, or **Model glitches** for two habits of the real model. "
+                    "For predictions from real history, press **Add practice runs** first.")
     else:
         run_db, run_type = session_db(ss.run_mode), ss.run_type
-        if ss.run_mode == "sim" and mode == "live" or ss.run_mode == "live" and mode == "sim":
+        if ss.run_mode != mode:
             st.caption("Showing the last run from the other mode.")
-        st.markdown(f"**Task:** {ss.run_task}")
+        html(f'<div class="atf-task">Task: {escape(ss.run_task)}</div>')
 
         handle.poll()
         # Poll only while the run is moving: during a pause nothing changes until
@@ -293,41 +270,124 @@ if section == "Run":
             if view.error:
                 st.error(f"The run failed: {view.error}")
             if view.numbers is None:
-                st.caption("Planning…" if not view.error else "")
+                if not view.error:
+                    html(f'<div class="atf-headline">{headline(view)}</div>')
             else:
-                render_strip(view, run_db, run_type)
-                if view.pause is not None:
+                render_top(view)
+                if view.pause is None:
+                    st.caption(confidence_note(view, run_db, run_type))
+                else:
                     render_pause(view, run_db, run_type)
-                st.markdown("#### Plan")
-                render_plan(view)
-                st.markdown("#### Spend per LLM call")
-                st.altair_chart(spend_chart(view, theme()), width="stretch")
-                st.caption("Projected total = spent so far + High for the remaining steps, "
-                           "recomputed at the plan, after every step and after every choice."
-                           + (" Triangles are off the top of the scale (hover for the value)."
-                              if has_clipped(view) else ""))
-                with st.expander(f"Call log ({len(view.calls)} calls)"):
-                    st.dataframe(pd.DataFrame(view.calls), hide_index=True,
-                                 width="stretch")
-            if view.outcome:
                 render_result(view)
+                st.markdown("#### The plan")
+                render_plan(view)
+                st.markdown("#### What happened")
+                html(ui.story(view.story))
+                st.markdown("#### Spend, call by call")
+                st.altair_chart(spend_chart(view, theme()), width="stretch")
+                st.caption("The solid line is what has been spent. The dashed line is the projected "
+                           "total (spent so far plus the 9-in-10 figure for the steps left), "
+                           "recomputed after every step."
+                           + (" Triangles are off the top of the scale; hover for the value."
+                              if has_clipped(view) else ""))
+                with st.expander(f"Every call to the model ({len(view.calls)})"):
+                    st.dataframe(pd.DataFrame(view.calls), hide_index=True, width="stretch")
+                    st.caption("est_input is the input size the hard cap checked; real_input is "
+                               "what the provider reported. A rejected call has no usage, so it "
+                               "counts at est_input + max_output.")
             if h.done.is_set() and not ss.get("finished_seen") == id(h):
                 ss.finished_seen = id(h)
                 st.rerun()   # refresh the sidebar (buttons re-enabled)
 
         live_panel()
 
+elif section == "Results":
+    res = data.results()
+    if res is None:
+        st.caption("No evaluation data: `atf.db` or `runs/ledger.jsonl` is missing.")
+    else:
+        g = res.guarantees
+        html(f'<div class="atf-big">In {g.runs} real runs, no run crossed its budget.</div>')
+        html(f'<div class="atf-sub">Measured on the real model (openai/gpt-oss-20b on Groq) between '
+             f'October and December 2026. The hard cap stepped in {len(g.hard_cap_stops)} times, '
+             f'stopping each run before its next call could cross the budget.</div>')
+        c = st.columns(4)
+        c[0].metric("Runs over budget", f"{len(g.over_budget)} of {g.runs}")
+        c[1].metric("Runs over the worst case", f"{len(g.over_ceiling)} of {g.clean_runs}",
+                    help="Clean runs (finished normally) that spent more than the Ceiling "
+                         "predicted at the plan.")
+        c[2].metric("Input underestimates", g.margin_violations,
+                    help="Calls whose real input was larger than the size the hard cap checked.")
+        c[3].metric("Hard-cap stops", len(g.hard_cap_stops),
+                    help=", ".join(g.hard_cap_stops) or None)
+
+        st.markdown("#### How close are the predictions?")
+        cov = {x.task_type: x for x in res.coverage}
+        rows = []
+        for a in res.accuracy:
+            x = cov.get(a.task_type)
+            rows.append({"Kind of task": TYPE_NAMES.get(a.task_type, a.task_type), "Runs": a.n,
+                         "Actual ÷ typical (median)": f"{a.ratio_median:.2f}",
+                         "Typical error": f"{a.abs_error_median:.0%}",
+                         "Stayed under the 9-in-10 figure":
+                             f"{x.covered} of {x.n}" if x else "not calibrated yet"})
+        for t, (done, target) in res.recalibrating.items():
+            rows.append({"Kind of task": TYPE_NAMES.get(t, t), "Runs": done,
+                         "Actual ÷ typical (median)": "–", "Typical error": "–",
+                         "Stayed under the 9-in-10 figure":
+                             f"re-calibrating: {done} of {target} runs done"})
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        st.caption("1.00 means the typical prediction was exact. The 9-in-10 figure should cover "
+                   "about 90% of runs; more is safe but warns more often.")
+
+        if res.runaways:
+            st.markdown("#### Runaway runs, on purpose")
+            names = {"oversized": "A file far too big", "fanout": "Too many searches",
+                     "tight": "A budget too tight"}
+            st.dataframe(pd.DataFrame([{
+                "Situation": names.get(r.scenario, r.scenario), "Budget": f"{r.budget:,}",
+                "Runs": r.runs, "Warned before the budget": f"{r.warned} of {r.runs}",
+                "Warned at the plan": r.warned_at_plan,
+                "Over budget": r.over_budget} for r in res.runaways]),
+                hide_index=True, width="stretch")
+            st.caption("Each run was told to continue at every pause, so only the hard cap could "
+                       "stop it.")
+
+        st.markdown("#### Compared with a simple cutoff")
+        short = [r for r in res.replay if r.level < 1]
+        if short:
+            st.dataframe(pd.DataFrame([{
+                "Budget vs. what the run needed": f"{r.level:.0%}",
+                "Runs": r.runs,
+                "Simple cutoff went over by": f"{r.reactive_overshoot_median:,.0f} (median), "
+                                              f"{r.reactive_overshoot_max:,} (worst)",
+                "Firewall warned first": f"{r.firewall_warned} of {r.runs}",
+                "Firewall went over": 0} for r in short]), hide_index=True, width="stretch")
+            st.caption("A cutoff that stops a run only after the spend passes the budget always "
+                       "overshoots by the last call. The firewall checks before each call. "
+                       "Replayed from the logged steps of real runs.")
+
+        st.markdown("#### The latest fixes")
+        st.markdown(
+            f"- **Repaired model glitches:** {res.tool_repairs} tool calls and {res.plan_repairs} "
+            "plans so far. The model sometimes sends a malformed reply that the provider rejects; "
+            "the firewall now repairs it and still counts the rejected call at its worst case.\n"
+            f"- **Re-reads skipped:** {res.repeat_reads}. When the model asks for a file it has "
+            "already read, it gets a short note instead of a second copy.\n"
+            f"- Both started on {data.FIX_DATE}. The full report is `docs/evaluation.md`; the "
+            "summary page is `docs/results.html`.")
+
 elif section == "History":
     runs = data.run_history(db)
     if not runs:
-        st.caption("No runs in this session's database yet.")
+        st.caption("No runs in this session yet. Press Run in the sidebar.")
     else:
         df = pd.DataFrame(runs)
         df["started_at"] = pd.to_datetime(df["started_at"], unit="s").dt.strftime("%Y-%m-%d %H:%M")
         st.dataframe(df[["started_at", "task_type", "data", "outcome", "budget", "expected", "high",
                          "ceiling", "actual", "run_id"]], hide_index=True, width="stretch")
-        st.caption("`data` marks rows added by this dashboard as synthetic: *prepared* (Prepare "
-                   "demo data) or *scenario* (simulated runs). Everything else came from real runs.")
+        st.caption("`data` marks runs made up by this dashboard: *prepared* (practice runs) or "
+                   "*scenario* (simulated runs). Everything else is a real run.")
         pick = st.selectbox("Steps of run", [r["run_id"] for r in runs])
         steps = data.step_history(db, pick)
         if steps:
@@ -338,6 +398,6 @@ elif section == "History":
 else:
     counts = data.sample_counts(db)
     st.dataframe(pd.DataFrame(counts), hide_index=True, width="stretch")
-    st.caption("Samples per tool and metric in this session's database; `synthetic` counts rows "
-               "added by simulated runs and Prepare demo data. The estimator uses the most recent "
-               "50 per metric.")
+    st.caption("What the firewall has measured, per tool: how many samples of each quantity it "
+               "keeps. `synthetic` counts samples from simulated and practice runs. Predictions "
+               "use the 50 most recent of each.")

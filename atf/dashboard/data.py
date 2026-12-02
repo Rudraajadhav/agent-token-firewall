@@ -153,3 +153,47 @@ def step_history(path: str | Path, run_id: str) -> list[dict]:
                 "projected_total", "decision"]
         return [dict(zip(cols, r)) for r in c.execute(
             f"SELECT {', '.join(cols)} FROM step_log WHERE run_id = ? ORDER BY id", (run_id,))]
+
+
+# ---- Results view: the evaluation, read-only -----------------------------------
+LEDGER = ROOT / "runs" / "ledger.jsonl"
+RUNAWAY_LEDGER = ROOT / "runs" / "runaway.jsonl"
+FIX_DATE = "2026-12-02"
+FIX_TASKS = 40          # new file_qa tasks for the re-calibration after the 2026-12-02 fixes
+
+
+@dataclass
+class Results:
+    guarantees: object
+    accuracy: list
+    coverage: list
+    runaways: list
+    replay: list
+    current_runs: dict          # task type -> clean runs in its current calibration window
+    recalibrating: dict         # task type -> (runs since its last reset, target)
+    tool_repairs: int
+    plan_repairs: int
+    repeat_reads: int
+
+
+def results(db: Path = TEAM_DB, ledger: Path = LEDGER, runaway_ledger: Path = RUNAWAY_LEDGER) -> Results | None:
+    """The Phase 5 evaluation from the ledger and atf.db (read-only), or None
+    if either is missing."""
+    from .. import evaluation as ev
+    from ..evaluation_data import load, load_runaways
+    if not (Path(db).exists() and Path(ledger).exists()):
+        return None
+    runs, steps, since = load(Path(db), Path(ledger))
+    clean = ev.current_clean(runs, since)
+    per_type = {t: len(rs) for t, rs in ev.by_type(clean).items()}
+    recal = {}
+    for t, start in since.items():
+        n = sum(1 for e in ev.started(runs) if e["task_type"] == t and e.get("ts", 0) > start)
+        if t == "file_qa" and n < FIX_TASKS:
+            recal[t] = (n, FIX_TASKS)
+    return Results(ev.guarantees(runs, steps), ev.accuracy(clean), ev.coverage(ev.calibrated(clean)),
+                   ev.runaway_summary(load_runaways(Path(runaway_ledger))),
+                   ev.replay_summary(ev.calibrated(clean), steps), per_type, recal,
+                   sum(e.get("tool_repairs") or 0 for e in runs),
+                   sum(e.get("plan_repairs") or 0 for e in runs),
+                   sum(e.get("repeat_reads") or 0 for e in runs))

@@ -1,0 +1,16 @@
+# Dashboard theme (Phase 4 redesign, 2026-12-02). Colours match atf/dashboard/ui.py.
+[theme]
+font = "Schibsted Grotesk:https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&display=swap"
+baseRadius = "small"
+
+[theme.light]
+primaryColor = "#0E7C7B"
+backgroundColor = "#F3F5F7"
+secondaryBackgroundColor = "#E7ECF1"
+textColor = "#15202B"
+
+[theme.dark]
+primaryColor = "#2FB5AF"
+backgroundColor = "#0E141B"
+secondaryBackgroundColor = "#151E27"
+textColor = "#E7EEF5"

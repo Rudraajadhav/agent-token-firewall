@@ -22,6 +22,7 @@ class StepRow:
     predicted: int | None = None     # frozen when the step starts
     actual: int | None = None
     low_confidence: bool = False
+    notes: list[str] = field(default_factory=list)   # repairs, repeated reads
 
 
 @dataclass
@@ -58,6 +59,9 @@ class View:
     tier: int = 0
     budget: int | None = None
     error: str | None = None
+    story: list[str] = field(default_factory=list)   # what the firewall did, in plain words
+    repairs: int = 0          # rejected model outputs repaired and used
+    repeat_reads: int = 0     # repeated reads answered with a short note
 
     @property
     def running(self) -> bool:
@@ -121,20 +125,37 @@ def apply(view: View, event: Event) -> View:
         view.first = view.numbers
         _sync_steps(view, d)
         _checkpoint(view, "plan")
+        n = view.numbers
+        tools = ", ".join(s.tool for s in d["steps"])
+        made = (f"Made a plan with {len(d['steps'])} step{'s' * (len(d['steps']) != 1)} ({tools})"
+                if d["steps"] else "Decided to answer directly, with no tools")
+        view.story.append(f"{made}. Predicted about {n.expected:,} tokens, " + (
+            f"and no more than {n.high:,} in 9 runs out of 10." if not n.high_is_fallback else
+            f"and at most {n.ceiling:,} (not enough history yet for a tighter bound).")
+            + (" That is over the budget, so it paused." if n.decision == Decision.PAUSE.value else ""))
     elif kind == "replan":
         _sync_steps(view, d, change="replaced")
         _checkpoint(view, "re-plan")
+        view.story.append(f"The agent asked to re-plan; the new plan has {len(d['steps'])} "
+                          f"step{'s' * (len(d['steps']) != 1)} and the projection was redone.")
     elif kind == "step_start":
         for row in view.steps:
             if row.step_id == d["step_id"]:
                 row.status = "running"
     elif kind == "step":
         obs = d["observation"]
-        for row in view.steps:
-            if row.step_id == obs.step_id:
-                row.actual = obs.total_tokens
+        row = next((r for r in view.steps if r.step_id == obs.step_id), None)
+        if row is not None:
+            row.actual = obs.total_tokens
         _sync_steps(view, d)
         _checkpoint(view, f"after step {obs.step_id}")
+        tool = f" ({row.tool})" if row else ""
+        pred = f", predicted {row.predicted:,}" if row and row.predicted else ""
+        n = view.numbers
+        view.story.append(f"Step {obs.step_id}{tool} used {obs.total_tokens:,} tokens{pred}. "
+                          f"Projected total is now {n.high:,}"
+                          + (", over the budget, so it paused." if n.decision == Decision.PAUSE.value
+                             else "."))
     elif kind == "call":
         c = d["call"]
         if view.numbers is not None:      # Spent is exact and live; projections wait for checkpoints
@@ -148,6 +169,25 @@ def apply(view: View, event: Event) -> View:
             "margin": None if c.real_input is None else c.est_input - c.real_input,
             "note": c.error or "",
         })
+    elif kind == "repair":
+        what = d.get("what", "output")
+        if view.calls:
+            view.calls[-1]["note"] = f"rejected, then repaired and used ({what})"
+        view.repairs += 1
+        row = next((r for r in view.steps if r.step_id == d.get("step_id")), None)
+        if row is not None:
+            row.notes.append("model glitch repaired")
+        view.story.append(f"The model sent a malformed {what}; the provider rejected it. The "
+                          "firewall repaired it and used it. The rejected call still counts at "
+                          "its worst-case cost.")
+    elif kind == "repeat_read":
+        view.repeat_reads += 1
+        row = next((r for r in view.steps if r.step_id == d.get("step_id")), None)
+        if row is not None and "re-read skipped" not in row.notes:
+            row.notes.append("re-read skipped")
+        view.story.append(f"The model asked for {d.get('path', 'the same file')} again. It got a "
+                          "short note instead of a second copy, so the file is in the "
+                          "conversation only once.")
     elif kind == "pause":
         view.pause = d["report"]
     elif kind == "choice":
@@ -157,6 +197,7 @@ def apply(view: View, event: Event) -> View:
         if opt.kind == "raise_budget":
             text += f" to {d['new_budget']:,}"
         view.choices.append(text)
+        view.story.append(f"You chose: {text}.")
         tier = f"dropped (tier {d['tier']})" if opt.kind == "tier" else None
         _sync_steps(view, d, change=tier)
         if view.numbers.decision != Decision.STOP.value:
@@ -164,6 +205,12 @@ def apply(view: View, event: Event) -> View:
     elif kind == "finish":
         view.outcome, view.answer, view.run_id = d["outcome"], d["answer"], d["run_id"]
         view.pause = None
+        view.story.append({"completed": "Wrote the final answer. Done.",
+                           "stopped_hard_cap": "Blocked the next call: it could have crossed the "
+                                               "budget. The run stopped inside the budget.",
+                           "stopped": "Stopped.",
+                           "planning_failed": "The agent could not make a valid plan."}
+                          .get(d["outcome"], d["outcome"]))
         cut = "cut off by the hard cap" if d["outcome"] == "stopped_hard_cap" else "stopped"
         for row in view.steps:            # nothing runs after the end
             if row.status == "running":
@@ -194,6 +241,32 @@ def outcome_caption(view: View, n: Numbers) -> str:
     side = "within" if n.spent <= n.high else "above"
     return (f"{how}: {n.spent:,} tokens, {side} {high} and "
             f"{'within' if n.spent <= n.budget else 'over'} the budget ({n.budget:,}).")
+
+
+def headline(view: View) -> str:
+    """One plain sentence on where the run stands (the page's lead line)."""
+    if view.error:
+        return "The run failed before it finished."
+    if view.outcome == "planning_failed":
+        return "The agent could not make a plan, so nothing ran."
+    n = view.numbers
+    if n is None:
+        return "The agent is planning…"
+    budget = view.budget or n.budget
+    if view.outcome == "stopped_hard_cap":
+        return (f"Stopped at {n.spent:,} tokens. The next call could have pushed the run past "
+                f"its {budget:,} budget, so the firewall blocked it.")
+    if view.outcome == "stopped":
+        return f"Stopped at your choice after {n.spent:,} of {budget:,} tokens."
+    if view.outcome == "completed":
+        f = view.final_numbers() or n
+        return (f"Finished with {f.spent:,} of {budget:,} tokens. The firewall had predicted about "
+                f"{f.expected:,}" + (f", and at most {f.high:,}." if not f.high_is_fallback else "."))
+    if view.pause is not None:
+        return (f"Paused at {view.pause.spent:,} tokens: this run could cost up to "
+                f"{view.pause.high_total:,}, more than its {view.pause.budget:,} budget.")
+    return (f"Running: {n.spent:,} of {budget:,} tokens spent. Expected total about "
+            f"{n.expected:,}, at most {n.high:,} in 9 runs out of 10.")
 
 
 OUTCOME_TEXT = {
