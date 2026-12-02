@@ -124,6 +124,44 @@ def extra_file_qa_2() -> list[str]:
     return t
 
 
+def extra_file_qa_3() -> list[str]:
+    """2026-12-02 re-calibration after the repeat-read note: 40 new tasks, at
+    least 5 per file read so far, none repeating an earlier task."""
+    t = [f"Read support_tickets.csv and count the high-priority tickets for the {p} product."
+         for p in ("widget", "sprocket", "gadget", "gizmo")]
+    t += ["Read support_tickets.csv and count the pending tickets.",
+          "Read support_tickets.csv and find the product with the most low-priority tickets."]
+    t += [f"Read sales.csv and compute the total units for the {r} region." for r in ("north", "east")]
+    t += ["Read sales.csv and find the region with the lowest total revenue.",
+          "Read sales.csv and compute the average monthly revenue of the south region.",
+          "Read sales.csv and find the month with the highest revenue in the west region."]
+    t += [f"Read sales_2024.csv and compute the total revenue for the {r} region." for r in ("north", "west")]
+    t += ["Read sales_2024.csv and find the month with the most units sold.",
+          "Read sales_2024.csv and compute the average monthly units of the east region.",
+          "Read sales_2024.csv and find the region with the lowest units in 2024-03."]
+    t += [f"Read sales_2025.csv and compute the average monthly units of the {r} region." for r in ("south", "east")]
+    t += ["Read sales_2025.csv and find the region with the highest total units.",
+          "Read sales_2025.csv and compute the average monthly revenue of the north region.",
+          "Read sales_2025.csv and find the month with the highest revenue in the east region."]
+    t += [f"Read inventory.csv and compute the total units on hand in the {w} warehouse."
+          for w in ("north", "south", "east")]
+    t += ["Read inventory.csv and find the product with the most units on hand overall.",
+          "Read inventory.csv and count the rows where on hand is below the reorder level."]
+    t += [f"Read employees.csv and count the employees in the {team} team." for team in ("sales", "ops")]
+    t += ["Read employees.csv and find the highest salary and who earns it.",
+          "Read employees.csv and compute the average start year of the support team.",
+          "Read employees.csv and list the employees who started in 2021 or later."]
+    t += [f"Read logs/server.log and count all lines for the {s} service." for s in ("auth", "search")]
+    t += ["Read logs/server.log and find the service with the most WARN lines.",
+          "Read logs/server.log and count the INFO lines for the payments service.",
+          "Read logs/server.log and find the service with the fewest ERROR lines."]
+    t += ["Read notes/incident_report.txt and say how long the incident lasted and what caused it.",
+          "Read notes/retro.txt and list what went well and what went badly.",
+          "Read notes/meeting.txt and list the decisions that were made.",
+          "Read notes/standup_mon.txt and list who is blocked and on what."]
+    return t
+
+
 def extra_web_calc() -> list[str]:
     cities = ["Tokyo", "Paris", "Lagos", "Mumbai", "Berlin", "São Paulo", "Toronto", "Cairo",
               "Sydney", "Seoul", "Madrid", "Nairobi", "Jakarta", "Lima", "Istanbul", "Bangkok",
@@ -139,7 +177,7 @@ def extra_web_calc() -> list[str]:
             f"the first to the second." for a, b in pairs]
 
 
-ADDITIONS = {"file_qa": lambda: extra_file_qa() + extra_file_qa_2(), "web_calc": extra_web_calc}
+ADDITIONS = {"file_qa": lambda: extra_file_qa() + extra_file_qa_2() + extra_file_qa_3(), "web_calc": extra_web_calc}
 
 
 def main() -> None:

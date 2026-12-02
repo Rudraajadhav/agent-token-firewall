@@ -149,6 +149,7 @@ def ledger_entry(task_type: str, label: str, variant: dict[str, str], r: RunResu
         "clean": bool(fw and r.outcome == "completed" and fw.tier == 0 and not fw.replanned),
         "calls": len(r.calls), "rejected": sum(c.error is not None for c in r.calls),
         "margin_violations": len(r.margin_violations), "plan_repairs": r.plan_repairs,
+        "tool_repairs": getattr(r, "tool_repairs", 0), "repeat_reads": getattr(r, "repeat_reads", 0),
         "min_margin": min((c.est_input - c.real_input for c in measured), default=None),
         "run_id": fw.run_id if fw else None, "answer": (r.answer or "")[:300],
     }

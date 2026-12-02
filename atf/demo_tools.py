@@ -107,7 +107,9 @@ def make_file_reader(root: str | Path) -> BaseTool:
     # task, so the adapter can size the output from disk before the run.
     # step_hint: on 2026-10-20 the model read the same CSV three times and hit
     # the call cap without answering; this line is added to file_reader steps only.
-    file_reader.metadata = {"deterministic": True, "root": str(root),
+    # dedupe (2026-12-02): a second read of the same file in a run returns a short
+    # note instead of the file, so the file is in the context once.
+    file_reader.metadata = {"deterministic": True, "dedupe": True, "root": str(root),
                             "step_hint": "One read returns the whole file. Do not read the "
                                          "same file again: answer from what it returned."}
     return file_reader

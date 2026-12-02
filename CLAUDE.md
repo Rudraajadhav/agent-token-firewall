@@ -7,9 +7,10 @@ never crosses its token budget.
 ## Hard rules
 
 - **Cost-model changes need the owner's approval and a calibration reset.** The model
-  was frozen for Phase 3 (2026-10-21 to 2026-11-26). The owner approved one change on
-  2026-11-29 (per-file statistics for file_reader, plus the planner JSON repair); file_qa
-  is re-calibrating with it. No other changes to Expected, High or the Ceiling
+  was frozen for Phase 3 (2026-10-21 to 2026-11-26). The owner approved changes on
+  2026-11-29 (per-file statistics for file_reader, plus the planner JSON repair) and on
+  2026-12-02 (repeat-read note for file_reader, plus the executor tool-name repair);
+  file_qa is re-calibrating with them. No other changes to Expected, High or the Ceiling
   (estimator, registry statistics, calibration, overhead terms, or the prompts the agent
   sends) without asking. Every such change forces a reset of the affected types.
 
@@ -76,7 +77,11 @@ tool output) replaces the "all but the last call" assumption, from a type's own 
 a deterministic step whose file is known uses that file's own samples first (5+, within the
 type) — files differ in whether the model re-reads them; a planner 400 whose only defect is
 gpt-oss's stray quote before the closing brace is repaired from `failed_generation`, validated
-against the plan schema, and used (the rejected call stays charged at worst case).
+against the plan schema, and used (the rejected call stays charged at worst case);
+an executor 400 whose tool name is the step's tool plus a leaked `<|channel|>…` token is
+run as that tool when its arguments validate (the rejected call stays charged and uses
+its call slot); a second read of a file already read in the run (`dedupe` tool metadata)
+returns a short note instead of a second copy, and the registry still gets the real size.
 
 ## Groq facts (from `spikes/phase2_assumptions.py`)
 
@@ -107,7 +112,7 @@ against the plan schema, and used (the rejected call stays charged at worst case
 
 ```bash
 .venv/bin/pip install -e ".[dev,langgraph]"
-.venv/bin/pytest -q                       # 1160 tests, must stay green
+.venv/bin/pytest -q                       # 1175 tests, must stay green
 .venv/bin/python examples/offline_demo.py
 .venv/bin/python scripts/evaluate.py      # Phase 5 report -> docs/evaluation.md (read-only)
 .venv/bin/python scripts/runaway_runs.py  # live runaway runs (--plan: list only); ~150 requests,
@@ -120,6 +125,8 @@ against the plan schema, and used (the rejected call stays charged at worst case
   its whole budget fits. web_calc's budget is 30,000 (suite.json), others 20,000.
 - Calibration was reset on 2026-10-19 (`scripts/migrate_2026_10_19.py`, applied; ratios in
   `calibration_archive`). Any future change to Expected needs the same kind of reset.
+- 2026-12-02: file_qa reset again for the repeat-read note (`scripts/migrate_2026_12_02.py`,
+  applied: 52 ratios archived, samples kept); 40 new file_qa tasks (file_qa-099..138).
 - 2026-11-29: file_qa reset again for per-file statistics (`scripts/migrate_2026_11_29.py`,
   applied: 186 samples tagged with their file, 50 ratios archived); 40 new file_qa tasks
   (file_qa-059..098) for its re-calibration. Other types kept their calibration.

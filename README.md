@@ -4,7 +4,7 @@ Python middleware that predicts the token cost of a LangGraph plan-and-execute
 agent before it runs, re-checks it after every step, and never lets a run
 cross its budget.
 
-## Status: Phases 1–5 done; file_qa re-calibrating after the 2026-11-29 fixes
+## Status: Phases 1–5 done; file_qa re-calibrating after the 2026-12-02 fixes
 
 Results: `docs/results.html` (summary page) and `docs/evaluation.md` (full tables).
 
@@ -176,6 +176,21 @@ fw.record_final(output); fw.finish("completed")
    no usage) and returns the text. The adapter tries that one edit, validates
    the result against the plan schema (tools as an enum) and uses it. The
    rejected call stays charged at its worst case.
+19. **The executor's leaked tool name is repaired.** gpt-oss sometimes calls
+   `calculator<|channel|>commentary`: a chat-template token stuck to the
+   name. Groq rejects it (400, no usage) and each rejection is charged at
+   worst case, so two or three of them reached the hard cap (file_qa-064,
+   -096). If the name before the leak is exactly the step's tool and the
+   arguments validate against its schema, the adapter runs that tool call.
+   The rejected call stays charged and uses its call slot.
+20. **A repeated read returns a short note.** Per-file statistics (17) fixed
+   the typical prediction but not the spread: the model re-reads the same
+   file only sometimes, so costs cluster at 1× and 2× and High had to reach
+   ~2×. Since 2026-12-02 a second read of a file already read in the run
+   returns "You already read … answer from it" instead of a second copy
+   (tool metadata `dedupe`). The registry still records the file's real
+   size. This changes what the agent sees, so file_qa was reset again
+   (`scripts/migrate_2026_12_02.py`) and re-calibrates on 40 new tasks.
 
 ## Phase 3: collecting data
 
@@ -365,5 +380,7 @@ records the current run as aborted, stops, and retries it next time.
 - **Phase 4 (done):** Streamlit dashboard (see above).
 - **Phase 5 (done 2026-11-29):** `scripts/evaluate.py`, 15 live runaway runs
   (`scripts/runaway_runs.py`), results in `docs/results.html` and `docs/evaluation.md`.
-- **Fixes (2026-11-29):** decisions 17 and 18; file_qa re-calibrates on 40 new tasks,
-  then the evaluation is re-run for before/after numbers.
+- **Fixes (2026-11-29):** decisions 17 and 18; file_qa re-calibrated on 40 new tasks
+  (median actual ÷ Expected 0.72 → 0.98; false alarms unchanged).
+- **Fixes (2026-12-02):** decisions 19 and 20; file_qa re-calibrates on 40 more tasks
+  (file_qa-099..138), then the evaluation is re-run for before/after numbers.

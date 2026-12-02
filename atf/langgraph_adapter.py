@@ -136,6 +136,48 @@ def repair_plan(error: BaseException | None, schema: type) -> Plan | None:
         except (ValueError, TypeError):
             continue
     return None
+
+
+CHANNEL_LEAK = "<|channel|>"
+
+
+def repair_tool_call(error: BaseException | None, tool: BaseTool) -> dict | None:
+    """Recover a tool call from one known executor defect on gpt-oss: the tool
+    name carries a leaked chat-template token, e.g. `calculator<|channel|>commentary`,
+    so the provider rejects the call. Repaired only when the name before the
+    leak is exactly the step's tool and the arguments validate against its
+    schema. Returns the arguments, or None."""
+    gen = failed_generation(error)
+    if not gen:
+        return None
+    try:
+        data = json.loads(gen)
+    except ValueError:
+        return None
+    name = data.get("name") if isinstance(data, dict) else None
+    if not isinstance(name, str) or CHANNEL_LEAK not in name:
+        return None
+    if name.split(CHANNEL_LEAK, 1)[0].strip() != tool.name:
+        return None
+    args = data.get("arguments")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            return None
+    if not isinstance(args, dict):
+        return None
+    try:
+        tool.get_input_schema().model_validate(args)
+    except Exception:
+        return None
+    return args
+
+
+REPEAT_READ_NOTE = ("You already read {path} earlier in this run; its contents are in the "
+                    "conversation above. Answer from them.")
+
+
 # Probe user messages for measuring S. The planner's tool call is forced, so
 # its probe must be a task it will actually plan (a bare "ping" gets a 400).
 EXECUTOR_PROBE = "ping"
@@ -390,6 +432,8 @@ class RunResult:
     reports: list[Report] = field(default_factory=list)
     firewall: TokenFirewall | None = None
     plan_repairs: int = 0     # rejected planner outputs that were repaired and used
+    tool_repairs: int = 0     # rejected executor tool calls that were repaired and run
+    repeat_reads: int = 0     # repeated reads answered with REPEAT_READ_NOTE
 
     @property
     def margin_violations(self) -> list[CallRecord]:
@@ -590,6 +634,9 @@ class _Run:
         self.replans = 0
         self.replan_requested = False
         self.plan_repairs = 0                # rejected planner outputs repaired and used
+        self.tool_repairs = 0                # rejected executor tool calls repaired and run
+        self.repeat_reads = 0                # repeated reads answered with a short note
+        self.read_inputs: dict[tuple[str, str], int] = {}   # (tool, input) read -> raw size
         self.last_error: Exception | None = None
         self.answer: str | None = None
         self.step_results: list[str] = []
@@ -727,8 +774,22 @@ class _Run:
         truncated to tool_output_limit tokens. Returns the raw token count."""
         room, raw_total = self.fw.caps.tool_output_limit, 0
         for tc in tool_calls:
+            meta = getattr(self.a.tools.get(tc["name"]), "metadata", None) or {}
+            key = (tc["name"], input_key(tc["args"])) if meta.get("dedupe") else None
             if tc["name"] != step.tool:
                 raw = f"Tool {tc['name']} is not available in this step; use {step.tool}."
+            elif key in self.read_inputs:
+                # The earlier result is still in the context: send a short note
+                # instead of a second copy. The registry still gets the tool's
+                # real output size (it describes the tool, not this context).
+                note = REPEAT_READ_NOTE.format(path=key[1])
+                self.repeat_reads += 1
+                raw_total += self.read_inputs[key]
+                kept = ENC.decode(ENC.encode(note, disallowed_special=())[:room])
+                room -= count_text(kept)
+                self.calls[-1].tool_tokens += count_text(kept)
+                self.msgs.append(ToolMessage(kept, tool_call_id=tc["id"]))
+                continue
             else:
                 try:
                     raw = str(self.a.tools[step.tool].invoke(tc["args"]))
@@ -736,10 +797,11 @@ class _Run:
                     raw = f"Tool error: {type(e).__name__}: {e}"
             ids = ENC.encode(raw, disallowed_special=())
             raw_total += len(ids)
-            tool = self.a.tools.get(tc["name"])
-            if tc["name"] == step.tool and (getattr(tool, "metadata", None) or {}).get("deterministic") \
-                    and not raw.startswith(("Tool error", "File error", "Calculator error")):
+            ok = not raw.startswith(("Tool error", "File error", "Calculator error"))
+            if tc["name"] == step.tool and meta.get("deterministic") and ok:
                 self.a.reg.record_input_size(step.tool, input_key(tc["args"]), len(ids))
+            if key is not None and tc["name"] == step.tool and ok:
+                self.read_inputs[key] = len(ids)
             kept = ENC.decode(ids[:room])
             room -= count_text(kept)
             self.calls[-1].tool_tokens += count_text(kept)
@@ -763,6 +825,16 @@ class _Run:
                 if msg is None:            # rejected: charged, uses one call slot,
                     total += est + max_out  # but its output is unknown: no output sample
                     rejected += 1
+                    args = repair_tool_call(self.last_error, self.a.tools[step.tool]) \
+                        if step.tool in self.a.tools else None
+                    if args is not None:   # the call stays charged at worst case
+                        self.tool_repairs += 1
+                        log.warning("executor tool name repaired (the rejected call stays charged)")
+                        calls = [{"name": step.tool, "args": args, "id": f"repaired-{self.tool_repairs}",
+                                  "type": "tool_call"}]
+                        self.msgs.append(AIMessage("", tool_calls=calls))
+                        raw_tool = max(raw_tool, self._run_tools(calls, step))
+                        tool_calls += 1
                     continue
                 real_in, out = _usage(msg)
                 total += real_in + out
@@ -854,4 +926,5 @@ class _Run:
             self.fw.finish(outcome)
         self._emit("finish", outcome=outcome, answer=self.answer)
         return RunResult(outcome, self.answer, self.fw.spent, self.fw.budget, self.plan,
-                         self.first_report, self.calls, self.reports, self.fw, self.plan_repairs)
+                         self.first_report, self.calls, self.reports, self.fw, self.plan_repairs,
+                         self.tool_repairs, self.repeat_reads)
