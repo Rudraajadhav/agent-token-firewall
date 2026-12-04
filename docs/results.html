@@ -87,11 +87,11 @@ code { font-family: var(--mono); font-size: 0.86em; }
   <div class="eyebrow">Agent Token Firewall · Phase 5 evaluation</div>
   <h1>202 real agent runs. None crossed its token budget.</h1>
   <p class="lede">The firewall predicts what a LangGraph agent run will cost before it starts, re-checks after every step, and blocks any model call that could push spending past the budget. These are the results from five weeks of real runs, plus 15 runs built on purpose to blow up.</p>
-  <div class="meta"><span>model openai/gpt-oss-20b on Groq</span><span>runs 2026-10-11 → 2026-11-27</span><span>4 task types</span><span>costs in tokens only</span></div>
+  <div class="meta"><span>model openai/gpt-oss-20b on Groq</span><span>runs 2026-10-11 → 2026-12-03</span><span>4 task types</span><span>costs in tokens only</span></div>
 </header>
 
 <div class="figures">
-  <div class="fig zero"><b class="num">0</b><span>runs that spent more than their budget, out of 217 (202 normal, 15 runaway)</span></div>
+  <div class="fig zero"><b class="num">0</b><span>runs that spent more than their budget, out of 297 (282 normal, 15 runaway)</span></div>
   <div class="fig"><b class="num">97%</b><span>of runs finished under High, the 90% estimate (83 of 86; 95% interval 90–99%)</span></div>
   <div class="fig"><b class="num">14/14</b><span>runaway runs that made a plan were flagged at the plan, after 3–5% of the budget</span></div>
   <div class="fig"><b class="num">+33%</b><span>median overshoot of a plain "stop once over budget" cutoff on the same runs; the firewall's is 0</span></div>
@@ -112,11 +112,11 @@ code { font-family: var(--mono); font-size: 0.86em; }
   <div class="eyebrow">Question 3 · guarantees</div>
   <h2>The budget held every time</h2>
   <div class="checks">
-    <div class="check"><b class="num">0</b><span>runs that spent more than their budget (0 of 202 normal runs, 0 of 15 runaway runs)</span></div>
+    <div class="check"><b class="num">0</b><span>runs that spent more than their budget (0 of 282 normal runs, 0 of 15 runaway runs)</span></div>
     <div class="check"><b class="num">0</b><span>steps where running spend passed the budget</span></div>
-    <div class="check"><b class="num">0</b><span>clean runs that cost more than the Ceiling priced at the plan (0 of 193)</span></div>
+    <div class="check"><b class="num">0</b><span>clean runs that cost more than the Ceiling priced at the plan (0 of 269)</span></div>
     <div class="check"><b class="num">0</b><span>model calls whose real input was larger than the estimate the hard cap checked</span></div>
-    <div class="check info"><b class="num">11</b><span>runs the hard cap stopped before they could cross: 2 normal runs (web_calc-011, file_qa-049) and 9 runaway runs</span></div>
+    <div class="check info"><b class="num">13</b><span>runs the hard cap stopped before they could cross: 4 normal runs (web_calc-011, file_qa-049, -064, -096) and 9 runaway runs</span></div>
   </div>
 </section>
 
@@ -173,25 +173,26 @@ code { font-family: var(--mono); font-size: 0.86em; }
 </section>
 
 <section>
-  <div class="eyebrow">After the evaluation · fix of 2026-11-29</div>
-  <h2>Per-file statistics fixed the bias, not the false alarms</h2>
-  <p>file_qa was over-predicted because whether the model re-reads a file depends on the file, and one pooled median priced all files alike. The firewall now keeps each known file's own read behaviour, and file_qa was re-calibrated on 40 new tasks. Other task types never read files, so their predictions did not change.</p>
+  <div class="eyebrow">After the evaluation · fixes of 2026-11-29 and 2026-12-02</div>
+  <h2>Two fixes for file_qa cut its false alarms by a third</h2>
+  <p>file_qa had two problems. Its typical prediction was too high, because one pooled median priced every file alike, though the model re-reads some files and not others. And its spread was wide, because even for the same file the model re-reads it only sometimes, doubling the cost. The first fix keeps each file's own statistics. The second sends a short note instead of a second copy when the model asks for a file it has already read. Each fix was followed by a calibration reset and 40 new tasks.</p>
   <div class="tablewrap"><table>
     <thead><tr><th>file_qa</th><th>Runs</th><th>Median actual ÷ Expected</th><th>Median error</th><th>Covered by High</th><th>High ÷ Expected</th><th>False alarms, 1.5× budget</th><th>at 2×</th></tr></thead>
     <tbody>
-      <tr><td>Before the fix</td><td>27</td><td>0.72</td><td>40%</td><td>18 / 18</td><td>1.19</td><td class="w">13 / 18</td><td class="w">10 / 18</td></tr>
-      <tr><td>After the fix</td><td>36</td><td class="good">0.98</td><td class="good">10%</td><td>26 / 27</td><td class="w">2.14</td><td class="w">20 / 27</td><td class="w">17 / 27</td></tr>
+      <tr><td>Before the fixes</td><td>27</td><td>0.72</td><td>40%</td><td>18 / 18</td><td>1.19</td><td class="w">13 / 18</td><td class="w">10 / 18</td></tr>
+      <tr><td>Per-file statistics</td><td>36</td><td class="good">0.98</td><td class="good">10%</td><td>26 / 27</td><td class="w">2.14</td><td class="w">20 / 27</td><td class="w">17 / 27</td></tr>
+      <tr><td>+ note on re-reads</td><td>40</td><td>0.85</td><td>21%</td><td>30 / 31</td><td class="good">1.25</td><td>17 / 31</td><td class="good">12 / 31</td></tr>
     </tbody>
   </table></div>
-  <p class="note">The typical prediction is now right. The spread is not: even for the same file, the model sometimes reads it twice, which doubles the cost, so real costs cluster near 1× and 2× of Expected. A High that covers 90% of runs has to reach about 2×, so runs with 50% to spare are still warned. That variation comes from the model, not the predictor.</p>
+  <p class="note">The model still asked for a file it had already read in 22 of the 40 runs; each time the note kept the file in the conversation once, so a re-read no longer doubles the cost. The spread narrowed (High is now 1.25× Expected, not 2.14×) and false alarms fell from 74% to 55% of runs at 1.5×, and from 63% to 39% at 2×. The price is a typical prediction that is now 15% high: Expected still charges a re-read as a full second copy. Pricing a re-read as a note would fix that, but it changes the estimator, which needs the owner's approval and another reset.</p>
 </section>
 
 <section>
   <div class="eyebrow">Limits</div>
   <h2>Where it falls short</h2>
   <ul class="limits">
-    <li class="sev"><strong>False alarms on two task types.</strong><span>With 50% of the budget to spare, web_calc runs were warned 13 times in 21 and file_qa 20 in 27 (after the fix above); direct 0 in 24 and web_fact 2 in 23. Both come from the agent's own variation: how many searches it makes and how large the results are, and whether it re-reads a file.</span></li>
-    <li class="sev"><strong>Model output the provider rejects.</strong><span>gpt-oss sometimes writes a plan with a stray quote, or calls a tool by a name with an internal token attached (<code>calculator&lt;|channel|&gt;commentary</code>). Each rejected call returns no usage and is charged at its worst case. A repair for the plan defect was added on 2026-11-29; the tool-name defect stopped two of the 40 re-calibration runs at the hard cap.</span></li>
+    <li class="sev"><strong>False alarms on two task types.</strong><span>With 50% of the budget to spare, web_calc runs were warned 13 times in 21 and file_qa 17 in 31 (after the fixes above); direct 0 in 24 and web_fact 2 in 23. Both come from the agent's own variation: how many searches it makes and how large the results are, and whether it re-reads a file.</span></li>
+    <li class="sev"><strong>Model output the provider rejects.</strong><span>gpt-oss sometimes writes a plan with a stray quote, or calls a tool by a name with an internal token attached (<code>calculator&lt;|channel|&gt;commentary</code>). Each rejected call returns no usage and is charged at its worst case. Each rejected call is charged at worst case; the tool-name defect stopped two runs at the hard cap. Both are now repaired (the plan defect on 2026-11-29, the tool name on 2026-12-02); the plan repair rescued 2 of the last 40 runs, and the tool-name defect has not recurred yet, as file_qa rarely uses the calculator.</span></li>
     <li><strong>Answers are not scored.</strong><span>One completed run (web_calc-041) answered with the word "REPLAN" instead of an answer. Its cost data is valid; the answer is not.</span></li>
     <li><strong>Cold start.</strong><span>Until a task type has 9 calibration runs, High falls back to the Ceiling, and 44 of 104 such runs paused at the plan. After calibration, 8 of 95 normal runs paused.</span></li>
     <li><strong>Narrow test.</strong><span>One model, one provider, four task types. Coverage holds for tasks like these; a new kind of task needs its own calibration runs.</span></li>

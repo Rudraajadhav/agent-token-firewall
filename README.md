@@ -388,5 +388,6 @@ records the current run as aborted, stops, and retries it next time.
   (`scripts/runaway_runs.py`), results in `docs/results.html` and `docs/evaluation.md`.
 - **Fixes (2026-11-29):** decisions 17 and 18; file_qa re-calibrated on 40 new tasks
   (median actual ÷ Expected 0.72 → 0.98; false alarms unchanged).
-- **Fixes (2026-12-02):** decisions 19 and 20; file_qa re-calibrates on 40 more tasks
-  (file_qa-099..138), then the evaluation is re-run for before/after numbers.
+- **Fixes (2026-12-02):** decisions 19 and 20; file_qa re-calibrated on 40 more tasks
+  (file_qa-099..138): High ÷ Expected 2.14 → 1.25, false alarms at 1.5× 20/27 → 17/31,
+  at 2× 17/27 → 12/31; Expected now 15% high (it still prices a re-read as a full copy).
