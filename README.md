@@ -390,7 +390,7 @@ records the current run as aborted, stops, and retries it next time.
 
 - **Phase 1 (done):** core library: estimator, calibration, tiers, firewall.
 - **Phase 2 (done):** LangGraph adapter. Assumptions 1 and 2 verified in
-  `spikes/phase2_assumptions.py`; see CLAUDE.md for the Groq findings.
+  `spikes/phase2_assumptions.py`; see DEVELOPMENT.md for the Groq findings.
 - **Phase 3 (done 2026-11-26):** 202 real runs; cost model frozen throughout.
 - **Phase 4 (done; redesigned 2026-12-02):** Streamlit dashboard with a Results view (see above).
 - **Phase 5 (done 2026-11-29):** `scripts/evaluate.py`, 15 live runaway runs

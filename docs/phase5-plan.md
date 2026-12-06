@@ -2,7 +2,7 @@
 
 Goal (design doc §17): measure, from real runs, how well the firewall
 predicts cost and how it compares with a plain reactive cutoff. Phase 5 only
-reads the data Phase 3 collects; **the cost model stays frozen** (CLAUDE.md),
+reads the data Phase 3 collects; **the cost model stays frozen** (DEVELOPMENT.md),
 so every number is produced by the same estimator.
 
 ## What we have (2026-11-22)
