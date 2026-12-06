@@ -10,7 +10,7 @@ never crosses its token budget.
   was frozen for Phase 3 (2026-10-21 to 2026-11-26). The owner approved changes on
   2026-11-29 (per-file statistics for file_reader, plus the planner JSON repair) and on
   2026-12-02 (repeat-read note for file_reader, plus the executor tool-name repair);
-  file_qa is re-calibrating with them. No other changes to Expected, High or the Ceiling
+  file_qa re-calibrated with them (done 2026-12-03, file_qa-099..138). No other changes to Expected, High or the Ceiling
   (estimator, registry statistics, calibration, overhead terms, or the prompts the agent
   sends) without asking. Every such change forces a reset of the affected types.
 
@@ -151,7 +151,8 @@ returns a short note instead of a second copy, and the registry still gets the r
 
 Model version can't be pinned beyond the id; cut-off steps stay out of the registry;
 Expected uses typical values and the Ceiling the bounds (fixed 2026-10-14; a small
-reasoning-token bias remains); rejected calls are charged at worst case but logged in
+reasoning-token bias remains); file_qa's Expected is ~15% high (a re-read is priced as a
+full copy, though it now costs a short note); rejected calls are charged at worst case but logged in
 `rejected_calls`, never sampled; `atf_demo.db` is committed for the demo.
 
 ## Dashboard rules
@@ -168,5 +169,7 @@ reasoning-token bias remains); rejected calls are charged at worst case but logg
 ## Phases
 
 1 core (done) · 2 LangGraph adapter with Groq (done) · 3 cold start (done 2026-11-26: suite finished, 202 runs) ·
-4 dashboard (done, redesigned 2026-12-02 with a Results view: `.venv/bin/streamlit run dashboard/app.py`) · 5 evaluation (started:
-`atf/evaluation.py`, `scripts/evaluate.py`; plan and decisions in `docs/phase5-plan.md`).
+4 dashboard (done, redesigned 2026-12-02 with a Results view: `.venv/bin/streamlit run dashboard/app.py`) · 5 evaluation (done 2026-11-29:
+`atf/evaluation.py`, `scripts/evaluate.py`; plan and decisions in `docs/phase5-plan.md`) ·
+follow-up fixes 2026-11-29 and 2026-12-02 (done; results in `docs/results.html`). Project complete.
+Open option (owner's call): price a repeated read as the note in Expected (estimator change + file_qa reset).

@@ -4,7 +4,7 @@ Python middleware that predicts the token cost of a LangGraph plan-and-execute
 agent before it runs, re-checks it after every step, and never lets a run
 cross its budget.
 
-## Status: Phases 1–5 done; file_qa re-calibrating after the 2026-12-02 fixes
+## Status: complete (Phases 1–5 and the follow-up fixes done, 2026-12-03)
 
 Results: `docs/results.html` (summary page) and `docs/evaluation.md` (full tables).
 
@@ -190,7 +190,9 @@ fw.record_final(output); fw.finish("completed")
    returns "You already read … answer from it" instead of a second copy
    (tool metadata `dedupe`). The registry still records the file's real
    size. This changes what the agent sees, so file_qa was reset again
-   (`scripts/migrate_2026_12_02.py`) and re-calibrates on 40 new tasks.
+   (`scripts/migrate_2026_12_02.py`) and re-calibrated on 40 new tasks. High fell
+   from 2.14× to 1.25× Expected; Expected is now ~15% high for file_qa, because it
+   still prices a re-read as a full copy (see Known limitations).
 
 ## Phase 3: collecting data
 
@@ -280,6 +282,12 @@ metric (or after 15 runs).
   files are byte-for-byte unchanged.
 
 ## Known limitations
+
+**file_qa's typical prediction is ~15% high.** Since the repeat-read note
+(decision 20), a second read costs a short note, but Expected still prices
+it as a full copy of the file (median actual ÷ Expected 0.85 on the last 40
+runs). High and the guarantees are unaffected. Pricing a re-read as the note
+would fix it; that is an estimator change and needs another file_qa reset.
 
 **Model version.** Groq has no dated snapshot of `openai/gpt-oss-20b`, and
 `system_fingerprint` changes from call to call (it identifies the serving
@@ -378,12 +386,13 @@ records the current run as aborted, stops, and retries it next time.
   plans is far above real usage, so most plans pause until Phase 3 seeds the
   registry.
 
-## Next phases
+## Phases
 
+- **Phase 1 (done):** core library: estimator, calibration, tiers, firewall.
 - **Phase 2 (done):** LangGraph adapter. Assumptions 1 and 2 verified in
   `spikes/phase2_assumptions.py`; see CLAUDE.md for the Groq findings.
 - **Phase 3 (done 2026-11-26):** 202 real runs; cost model frozen throughout.
-- **Phase 4 (done):** Streamlit dashboard (see above).
+- **Phase 4 (done; redesigned 2026-12-02):** Streamlit dashboard with a Results view (see above).
 - **Phase 5 (done 2026-11-29):** `scripts/evaluate.py`, 15 live runaway runs
   (`scripts/runaway_runs.py`), results in `docs/results.html` and `docs/evaluation.md`.
 - **Fixes (2026-11-29):** decisions 17 and 18; file_qa re-calibrated on 40 new tasks
