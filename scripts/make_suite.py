@@ -201,7 +201,7 @@ def main() -> None:
                          for i, t in enumerate(ADDITIONS[name]())]
     out = ROOT / "tasks" / "suite.json"
     out.parent.mkdir(exist_ok=True)
-    out.write_text(json.dumps(suite, indent=1, ensure_ascii=False))
+    out.write_text(json.dumps(suite, indent=1, ensure_ascii=False), encoding="utf-8")
     print({k: len(v["variants"]) for k, v in suite["types"].items()})
 
 

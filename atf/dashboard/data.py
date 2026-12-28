@@ -43,7 +43,7 @@ def _is_protected(path: Path) -> bool:
 
 
 def connect_ro(path: str | Path) -> sqlite3.Connection:
-    return sqlite3.connect(f"file:{Path(path).resolve()}?mode=ro", uri=True, timeout=5)
+    return sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
 
 
 def snapshot(source: str | Path, dest_dir: str | Path | None = None) -> Path:

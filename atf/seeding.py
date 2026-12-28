@@ -47,7 +47,7 @@ def seed_registry(reg: Registry, tools: list[BaseTool], inputs: dict[str, list[s
         raise ValueError(f"no such tools: {sorted(unknown)}")
     done: set[str] = set()
     if manifest_path and Path(manifest_path).exists() and not force and _has_samples(reg):
-        done = set(json.loads(Path(manifest_path).read_text()))
+        done = set(json.loads(Path(manifest_path).read_text(encoding="utf-8")))
 
     report = SeedReport()
     for name, values in inputs.items():
@@ -73,6 +73,6 @@ def seed_registry(reg: Registry, tools: list[BaseTool], inputs: dict[str, list[s
             report.recorded.setdefault(name, []).append(n)
             done.add(key)
             if manifest_path:   # saved after every sample, so a crash loses nothing
-                Path(manifest_path).write_text(json.dumps(sorted(done), indent=0))
+                Path(manifest_path).write_text(json.dumps(sorted(done), indent=0), encoding="utf-8")
             log(f"  {name}({value!r}) -> {n} tokens")
     return report

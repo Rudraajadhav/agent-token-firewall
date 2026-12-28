@@ -6,6 +6,7 @@ current cap and logs the raw size for the registry.
 from __future__ import annotations
 
 import ast
+import inspect
 import operator
 import time
 from pathlib import Path
@@ -119,4 +120,9 @@ DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent / "examples" / "data"
 
 
 def demo_tools(data_dir: str | Path = DEFAULT_DATA_DIR) -> list[BaseTool]:
-    return [web_search, calculator, make_file_reader(data_dir)]
+    tools = [web_search, calculator, make_file_reader(data_dir)]
+    for t in tools:
+        # Python 3.13 strips docstring indentation and older versions keep it. The
+        # model must see the same text (and token count) on every version.
+        t.description = inspect.cleandoc(t.description)
+    return tools

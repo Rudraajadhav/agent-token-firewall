@@ -1,0 +1,3 @@
+# For hosting the dashboard (Streamlit Community Cloud reads this file).
+-c constraints.txt
+-e .[langgraph,dashboard]

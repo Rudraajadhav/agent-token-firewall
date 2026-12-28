@@ -12,11 +12,11 @@ import logging
 import sys
 from pathlib import Path
 
-from dotenv import load_dotenv
 
 from atf import Caps, Registry
 from atf.batch import check_drift, load_suite, read_ledger, report, run_batch
 from atf.demo_tools import demo_tools
+from atf.groq_setup import load_key
 from atf.langgraph_adapter import FirewalledAgent, RateLimitExhausted
 from atf.ratelimit import DEFAULT_DAILY_REQUESTS, RateLimiter, limited_groq_llm
 
@@ -42,7 +42,8 @@ def main() -> int:
     ap.add_argument("--report", action="store_true")
     args = ap.parse_args()
 
-    load_dotenv(ROOT / ".env")
+    if not args.report:
+        load_key(ROOT / ".env")
     logging.basicConfig(level=logging.WARNING, format="  %(levelname)s %(message)s")
     reg = Registry(args.db)
     limiter = RateLimiter(daily_requests=args.daily_requests, state_path=args.state)

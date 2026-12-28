@@ -1,7 +1,8 @@
 """Client-side pacing for the Groq free tier (Phase 3 batch runs).
 
-Groq limits for gpt-oss-20b: 30 requests/minute, 1,000 requests/day,
-8,000 tokens/minute and 200,000 tokens/day. The response headers report only
+Groq limits for gpt-oss-20b (checked 2026-12-28): 10 requests/minute, 100
+requests/day, 8,000 tokens/minute and 200,000 tokens/day. Until early December
+2026 they were 30 requests/minute and 1,000/day. The response headers report only
 the request-per-day and token-per-minute counts; the token-per-day limit is
 invisible until a 429 (it stopped the 2026-10-17 batch at 258 requests).
 Every request reserves (input estimate + max_tokens) in a 60-second window
@@ -25,8 +26,8 @@ from typing import Callable
 from .langgraph_adapter import RateLimitExhausted, _is_rate_limit, count_message, count_text
 
 DEFAULT_TPM = 8_000
-DEFAULT_RPM = 30
-DEFAULT_DAILY_REQUESTS = 900   # of 1,000: headroom for probes and manual checks
+DEFAULT_RPM = 10
+DEFAULT_DAILY_REQUESTS = 90    # of 100: headroom for probes and manual checks
 DEFAULT_TPD = 200_000          # tokens per day (not in the response headers)
 HEADROOM = 0.9                 # use at most 90% of each limit
 WINDOW = 60.0
@@ -51,7 +52,7 @@ class RateLimiter:
     # ---- rolling 24-hour log (persists across restarts) ----------------------
     def _load_usage(self) -> list[list[float]]:
         if self.state_path and Path(self.state_path).exists():
-            return [list(u) for u in json.loads(Path(self.state_path).read_text()).get("usage", [])]
+            return [list(u) for u in json.loads(Path(self.state_path).read_text(encoding="utf-8")).get("usage", [])]
         return []
 
     def _prune_day(self) -> None:
@@ -61,10 +62,10 @@ class RateLimiter:
     def _save(self) -> None:
         if self.state_path:
             Path(self.state_path).parent.mkdir(parents=True, exist_ok=True)
-            old = json.loads(Path(self.state_path).read_text()) if Path(self.state_path).exists() else {}
+            old = json.loads(Path(self.state_path).read_text(encoding="utf-8")) if Path(self.state_path).exists() else {}
             old.pop("date", None), old.pop("requests", None)       # pre-2026-10-18 format
             old["usage"] = [[round(t, 3), int(n)] for t, n in self.usage]
-            Path(self.state_path).write_text(json.dumps(old, indent=1))
+            Path(self.state_path).write_text(json.dumps(old, indent=1), encoding="utf-8")
 
     def requests_last_24h(self) -> int:
         self._prune_day()
@@ -124,7 +125,7 @@ class RateLimiter:
         self._save()
 
 
-def limited_groq_llm(limiter: RateLimiter):
+def limited_groq_llm(limiter: RateLimiter, api_key: str | None = None):
     """An llm_factory for FirewalledAgent whose every request is paced."""
     from langchain_groq import ChatGroq
 
@@ -145,4 +146,4 @@ def limited_groq_llm(limiter: RateLimiter):
             limiter.settle(entry, usage.get("total_tokens", entry[1]))
             return result
 
-    return lambda max_tokens: LimitedChatGroq(**groq_kwargs(max_tokens))
+    return lambda max_tokens: LimitedChatGroq(**groq_kwargs(max_tokens, api_key))

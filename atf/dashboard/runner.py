@@ -9,11 +9,13 @@ from __future__ import annotations
 import queue
 import random
 import threading
+import time
 from pathlib import Path
 from typing import Callable
 
 from ..config import Caps
 from ..firewall import Option, Report
+from ..groq_setup import explain
 from ..langgraph_adapter import Event, FirewalledAgent, RunResult
 from . import data
 from .scenarios import BY_KEY, TASK_TYPE, Scenario, build_agent, prepared_sizes
@@ -70,7 +72,7 @@ def start(work: Callable[[RunHandle], RunResult]) -> RunHandle:
         try:
             h.result = work(h)
         except Exception as e:   # shown on the page; the run is over
-            h.on_event(Event("error", {"message": f"{type(e).__name__}: {e}"}))
+            h.on_event(Event("error", {"message": explain(e)}))
         finally:
             h.done.set()
 
@@ -123,15 +125,24 @@ def prepare_demo_data(db_path: Path, s_cache: Path, runs: int = PREPARE_RUNS, se
 
 # ---- live (Groq) ------------------------------------------------------------------
 def live_work(db_path: Path, task: str, task_type: str, budget: int, limiter, s_cache: Path,
-              llm_factory=None, tools=None) -> Callable[[RunHandle], RunResult]:
+              llm_factory=None, tools=None, api_key: str | None = None) -> Callable[[RunHandle], RunResult]:
     def work(h: RunHandle) -> RunResult:
         from ..demo_tools import demo_tools
         from ..ratelimit import limited_groq_llm
+
+        def sleep(seconds: float) -> None:       # pacing waits are shown, not silent
+            if seconds >= 2:
+                h.on_event(Event("wait", {"seconds": round(seconds)}))
+            time.sleep(seconds)
+
+        if limiter is not None:
+            limiter.sleep = sleep
         reg = data.open_session_registry(db_path)
         try:
             agent = FirewalledAgent(reg, tools or demo_tools(), Caps(),
-                                    llm_factory=llm_factory or limited_groq_llm(limiter),
-                                    on_pause=h.on_pause, on_event=h.on_event, s_cache_path=s_cache)
+                                    llm_factory=llm_factory or limited_groq_llm(limiter, api_key),
+                                    on_pause=h.on_pause, on_event=h.on_event, s_cache_path=s_cache,
+                                    sleep=sleep)
             return agent.run(task, budget, task_type)
         finally:
             reg.close()

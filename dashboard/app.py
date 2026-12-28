@@ -16,18 +16,17 @@ from pathlib import Path
 
 import pandas as pd
 import streamlit as st
-from dotenv import load_dotenv
 
 from atf.dashboard import data, ui
 from atf.dashboard.charts import has_clipped, spend_chart
 from atf.dashboard.runner import PREPARE_RUNS, live_work, offline_work, prepare_demo_data, start
 from atf.dashboard.scenarios import BY_KEY, SCENARIOS, TASK_TYPE
 from atf.dashboard.state import OUTCOME_TEXT, View, build_view, headline, option_label
-from atf.ratelimit import RateLimiter
+from atf.groq_setup import KEYS_URL, check_online, find_key, key_problem, seed_cache
+from atf.ratelimit import DEFAULT_DAILY_REQUESTS, RateLimiter
 
 ROOT = data.ROOT
 LIVE_TASK_TYPES = ["file_qa", "web_fact", "web_calc", "direct"]
-LIVE_DAILY_REQUESTS = 150          # the dashboard's own share of Groq's 1,000/day
 LIVE_QUOTA_STATE = ROOT / "runs" / "dashboard_quota.json"
 TYPE_NAMES = {"file_qa": "Questions about a file", "web_fact": "Look up a fact on the web",
               "web_calc": "Look up numbers, then calculate", "direct": "Answer without tools"}
@@ -92,28 +91,47 @@ with st.sidebar:
         task, task_type = sc.task, TASK_TYPE
         can_run = True
     else:
-        st.warning("Live runs call Groq and share its free quota (1,000 requests a day) with the "
-                   "daily batch. A run uses about 3–10 requests.")
+        saved = find_key(ROOT / ".env")
+        saved = None if key_problem(saved) else saved
+        typed = st.text_input("Your Groq key", type="password", disabled=running,
+                              placeholder="Using the key in .env" if saved else "gsk_…",
+                              help="Kept in memory for this browser session only: never saved, "
+                                   "logged or shown.").strip()
+        api_key = typed or saved
+        problem = key_problem(api_key)
+        if problem and typed:
+            st.error(problem)
+        elif problem:
+            st.info(f"Live runs need a free Groq key. [Create one]({KEYS_URL}) and paste it above.")
+        elif st.button("Test the key", disabled=running, width="stretch",
+                       help="Asks Groq for its model list. Spends no tokens."):
+            failure = check_online(api_key)
+            (st.error if failure else st.success)(failure or "The key works.")
+        st.caption("Groq's free plan allows about 100 requests a day and 10 a minute. A run uses "
+                   "about 3–10 and may pause for up to a minute to stay inside that.")
         task_type = st.selectbox("Kind of task", LIVE_TASK_TYPES, format_func=TYPE_NAMES.get,
                                  disabled=running,
                                  help="Picks which history the firewall predicts from.")
-        suite = json.loads((ROOT / "tasks" / "suite.json").read_text())
+        suite = json.loads((ROOT / "tasks" / "suite.json").read_text(encoding="utf-8"))
         examples = [v["task"] for v in suite["types"][task_type]["variants"][:20]]
         task = st.text_area("Task", value=examples[0], height=90, disabled=running)
         budget = st.number_input("Budget (tokens)", min_value=1_000, step=1_000, value=20_000,
                                  disabled=running)
-        limiter = RateLimiter(daily_requests=LIVE_DAILY_REQUESTS, state_path=LIVE_QUOTA_STATE)
+        limiter = RateLimiter(daily_requests=DEFAULT_DAILY_REQUESTS, 
+                              # A typed key has its own quota, so its count is kept apart.
+                              state_path=session_dir() / f"quota-{hash(typed)}.json" if typed
+                              else LIVE_QUOTA_STATE)
         st.caption(f"Used by the dashboard in the last 24 hours: {limiter.requests_today()} of "
-                   f"{LIVE_DAILY_REQUESTS} requests, {limiter.tokens_last_24h():,} tokens.")
-        can_run = st.checkbox("I understand this uses the shared Groq quota", disabled=running)
+                   f"{DEFAULT_DAILY_REQUESTS} requests, {limiter.tokens_last_24h():,} tokens.")
+        can_run = not problem
 
     if st.button("Run", type="primary", disabled=running or not can_run, width="stretch",
                  icon=":material/play_arrow:"):
         if mode == "sim":
             work = offline_work(db, sc, session_dir() / "s_cache_sim.json", budget=int(budget))
         else:
-            load_dotenv(ROOT / ".env")
-            work = live_work(db, task, task_type, int(budget), limiter, ROOT / "atf_s_cache.json")
+            work = live_work(db, task, task_type, int(budget), limiter,
+                             seed_cache(ROOT / "atf_s_cache.json"), api_key=api_key)
         ss.handle, ss.run_mode, ss.run_task, ss.run_type = start(work), mode, task, task_type
         st.rerun()
 
@@ -244,7 +262,11 @@ def render_result(view: View) -> None:
 
 if section == "Run":
     handle = ss.get("handle")
-    if handle is None:
+    if handle is None and mode == "live":
+        html('<div class="atf-big">Pick a kind of task in the sidebar and press Run.</div>')
+        st.markdown("The real model plans the task, and the firewall predicts its cost from real "
+                    "earlier runs. No key? **Simulated** mode shows everything without one.")
+    elif handle is None:
         html('<div class="atf-big">Pick a scenario in the sidebar and press Run.</div>')
         st.markdown("Start with **Normal run**, then try **Fan-out** or **Hard cap** to see the "
                     "firewall step in, or **Model glitches** for two habits of the real model. "
@@ -269,6 +291,11 @@ if section == "Run":
                 st.rerun()   # paused: re-render once without polling
             if view.error:
                 st.error(f"The run failed: {view.error}")
+            if view.problem:
+                st.error(view.problem)
+            if view.waiting and not h.done.is_set():
+                st.info(f"Waiting about {view.waiting} seconds for Groq's per-minute limit. "
+                        "The run continues by itself.", icon=":material/hourglass_top:")
             if view.numbers is None:
                 if not view.error:
                     html(f'<div class="atf-headline">{headline(view)}</div>')

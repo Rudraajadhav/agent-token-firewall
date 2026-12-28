@@ -21,7 +21,7 @@ def main() -> None:
     args = ap.parse_args()
 
     import json
-    inputs = json.loads(Path(args.inputs).read_text())
+    inputs = json.loads(Path(args.inputs).read_text(encoding="utf-8"))
     reg = Registry(args.db)
     report = seed_registry(reg, demo_tools(), inputs, manifest_path=args.db + ".seeded.json",
                            force=args.force)
