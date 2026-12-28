@@ -12,6 +12,8 @@ In 282 real runs, and 15 runs built to run away, none crossed its budget
 ([results](docs/evaluation.md)). There is no AI inside the firewall: it is arithmetic
 on measured costs, counted in tokens.
 
+![A run paused before its first search: predicted up to 48,045 tokens against a budget of 5,500 (simulated scenario)](https://raw.githubusercontent.com/Rudraajadhav/agent-token-firewall/main/docs/demo.png)
+
 ## Quick start
 
 ```bash
