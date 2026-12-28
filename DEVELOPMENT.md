@@ -112,7 +112,7 @@ returns a short note instead of a second copy, and the registry still gets the r
 
 ```bash
 .venv/bin/pip install -c constraints.txt -e ".[dev,langgraph,dashboard]"
-.venv/bin/pytest -q                       # 1206 tests, must stay green
+.venv/bin/pytest -q                       # 1216 tests, must stay green
 .venv/bin/python examples/offline_demo.py
 .venv/bin/python scripts/evaluate.py      # Phase 5 report -> docs/evaluation.md (read-only)
 .venv/bin/python scripts/runaway_runs.py  # live runaway runs (--plan: list only); ~150 requests,
@@ -183,6 +183,10 @@ full copy, though it now costs a short note); rejected calls are charged at wors
   `open_session_registry` (which refuses the originals).
 - Offline mode is always labelled "Simulated scenario"; rows it adds are recorded in the
   session copy's `dashboard_synthetic` table and shown as synthetic.
+- Read a run through `RunHandle.view()` / `awaiting_answer`, not `build_view(h.events)`: an answered
+  pause must disappear at once, and a second click must never answer the next pause.
+- `RunHandle.cancel()` ends a live run through `RunCancelled` (a BaseException, so the adapter does
+  not treat it as a rejected call). Show model text with `plain()` (Streamlit reads `$` as maths).
 - Streamlit reloads only `app.py` on save; restart the server after editing `atf/`.
 - Theme in `.streamlit/config.toml`; page CSS, the budget meter and figures in
   `atf/dashboard/ui.py` (same colours). Plain names on screen: Expected = "Typical cost",

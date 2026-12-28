@@ -48,6 +48,12 @@ class RateLimiter:
         self.tokens: deque[list[float]] = deque()    # [time, tokens], mutable for settle()
         self.requests: deque[float] = deque()
         self.usage: list[list[float]] = self._load_usage()   # rolling 24 h, persisted
+        # Requests of the last minute still count after a restart (the dashboard makes a
+        # new limiter for every run).
+        recent = sorted((u for u in self.usage if 0 <= self.clock() - u[0] < WINDOW),
+                        key=lambda u: u[0])
+        self.tokens.extend(recent)
+        self.requests.extend(u[0] for u in recent)
 
     # ---- rolling 24-hour log (persists across restarts) ----------------------
     def _load_usage(self) -> list[list[float]]:

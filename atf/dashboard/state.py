@@ -222,6 +222,12 @@ def apply(view: View, event: Event) -> View:
                 row.status = cut
             elif row.status == "pending":
                 row.status = "not run"
+    elif kind == "cancelled":
+        view.outcome, view.pause = "stopped", None
+        view.story.append("You stopped the run.")
+        for row in view.steps:
+            if row.status in ("pending", "running"):
+                row.status = "stopped" if row.status == "running" else "not run"
     elif kind == "error":
         view.error = d["message"]
     return view
@@ -255,6 +261,8 @@ def headline(view: View) -> str:
     if view.outcome == "planning_failed":
         return "The agent could not make a plan, so nothing ran."
     n = view.numbers
+    if n is None and view.outcome == "stopped":
+        return "Stopped before the plan was ready."
     if n is None:
         return "The agent is planning…"
     budget = view.budget or n.budget

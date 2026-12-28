@@ -134,7 +134,7 @@ def test_waits_are_shown_then_cleared():
 
 def test_live_run_reports_pacing_waits(tmp_path, monkeypatch):
     from atf.dashboard import runner
-    monkeypatch.setattr(runner.time, "sleep", lambda s: None)
+    monkeypatch.setattr(runner.RunHandle, "wait", lambda self, s: None)
     limiter = RateLimiter()
     p = FakeProvider([], auto_plan=lambda task: ["file_reader"])
     db = data.snapshot(data.TEAM_DB, tmp_path)

@@ -50,7 +50,7 @@ def style(mode: str) -> str:
 h1, h2, h3, h4 {{ letter-spacing: -0.01em; }}
 .atf-brand {{ font-size: 1.05rem; font-weight: 700; letter-spacing: -0.01em; color: var(--atf-ink);
   margin: 0; }}
-.atf-tagline {{ color: var(--atf-ink2); font-size: 0.95rem; max-width: 64ch; margin: 0.15rem 0 0; }}
+.atf-tagline {{ color: var(--atf-ink2); font-size: 0.95rem; max-width: 64ch; margin: 0.15rem 0 0.7rem; }}
 .atf-task {{ color: var(--atf-ink2); font-size: 0.95rem; margin: 0.25rem 0 0.4rem; max-width: 72ch; }}
 .atf-headline {{ font-size: clamp(1.35rem, 2.4vw, 1.9rem); line-height: 1.25; font-weight: 600;
   letter-spacing: -0.015em; color: var(--atf-ink); max-width: 34ch; margin: 0.2rem 0 1.1rem; }}
@@ -70,9 +70,10 @@ h1, h2, h3, h4 {{ letter-spacing: -0.01em; }}
 .atf-label.edge-r {{ transform: translateX(-100%); text-align: right; }}
 .atf-off {{ font-size: 0.8rem; color: var(--atf-muted); margin: 0.3rem 0 0; }}
 .atf-figs {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0;
-  border-top: 1px solid var(--atf-line); border-bottom: 1px solid var(--atf-line); margin: 1.2rem 0 0.6rem; }}
-.atf-fig {{ padding: 0.7rem 0.9rem 0.75rem 0; }}
-.atf-fig + .atf-fig {{ padding-left: 0.9rem; border-left: 1px solid var(--atf-line); }}
+  border-top: 1px solid var(--atf-line); border-bottom: 1px solid var(--atf-line); margin: 1.2rem 0 0.6rem -0.9rem;
+  clip-path: inset(0 0 0 0.9rem); }}   /* hides the left border of each row's first figure */
+.atf-fig {{ padding: 0.7rem 0.9rem 0.75rem; border-left: 1px solid var(--atf-line);
+  border-top: 1px solid var(--atf-line); margin-top: -1px; }}
 .atf-fig .name {{ font-size: 0.82rem; color: var(--atf-ink2); display: flex; align-items: center; gap: 6px; }}
 .atf-fig .sw {{ width: 10px; height: 10px; border-radius: 2px; flex: none; }}
 .atf-fig .val {{ font-size: 1.45rem; font-weight: 600; color: var(--atf-ink); font-variant-numeric: tabular-nums;
@@ -99,8 +100,8 @@ def _fmt(n: int) -> str:
 
 def meter(n: Numbers) -> str:
     """The budget meter: spend against the budget, with Expected, High and
-    (when on scale) the Ceiling marked. Labels sit on up to three rows so close
-    values never overlap."""
+    (when on scale) the Ceiling marked. Labels move to a lower row when they
+    are close, so they never overlap."""
     top = max(n.budget, n.high, n.expected, n.spent) * 1.08
     pct = lambda v: max(0.0, min(100.0, v / top * 100))
     marks = [("expected", "Typical", n.expected), ("high", "9 in 10", n.high),
@@ -111,12 +112,12 @@ def meter(n: Numbers) -> str:
     for key, _, v in marks:
         color = "" if key == "budget" else f"background:var(--atf-{key});"
         track.append(f'<div class="atf-mark {key}" style="left:{pct(v):.2f}%;{color}"></div>')
-    labels, rows = [], [-1e9, -1e9, -1e9]
+    labels, rows = [], [-1e9] * (len(marks) + 1)
     for key, name, v in sorted(marks + [("spent", "Spent", n.spent)], key=lambda m: m[2]):
         x = pct(v)
         row = next((i for i, last in enumerate(rows) if x - last >= 14), len(rows) - 1)
         rows[row] = x
-        edge = " edge-l" if x < 7 else " edge-r" if x > 93 else ""
+        edge = " edge-l" if x < 7 else " edge-r" if x > 90 else ""
         labels.append(f'<div class="atf-label{edge}" style="left:{x:.2f}%;top:{row * 2.5:.1f}rem">'
                       f'{escape(name)}<b>{_fmt(v)}</b></div>')
     used = max(i for i, last in enumerate(rows) if last > -1e9) + 1

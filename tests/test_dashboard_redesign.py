@@ -71,7 +71,7 @@ def test_meter_labels_never_share_a_row_when_close():
     h = ui.meter(Numbers(5000, 5050, 5100, 5150, 5200, False, [], "", "continue"))
     import re
     tops = re.findall(r"top:([\d.]+)rem", h)
-    assert len(set(tops)) == 3                  # five close labels spread over three rows
+    assert len(set(tops)) == 5                  # five close labels, five rows
 
 
 def test_story_and_figures_escape_text():

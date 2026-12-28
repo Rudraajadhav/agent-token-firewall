@@ -9,7 +9,6 @@ from __future__ import annotations
 import queue
 import random
 import threading
-import time
 from pathlib import Path
 from typing import Callable
 
@@ -19,8 +18,16 @@ from ..groq_setup import explain
 from ..langgraph_adapter import Event, FirewalledAgent, RunResult
 from . import data
 from .scenarios import BY_KEY, TASK_TYPE, Scenario, build_agent, prepared_sizes
+from .state import View, build_view
 
 PREPARE_RUNS = 10   # clean runs needed: High is defined from 9 calibration ratios
+PAUSE_TIMEOUT = 3600.0   # a pause nobody answers (closed tab) ends as Stop
+
+
+class RunCancelled(BaseException):
+    """Raised inside the run's thread after `cancel()`. A BaseException, so the
+    adapter's error handling (which treats an Exception as a rejected call or a
+    broken observer) lets it end the run."""
 
 
 class RunHandle:
@@ -31,14 +38,21 @@ class RunHandle:
         self.done = threading.Event()
         self.result: RunResult | None = None
         self.thread: threading.Thread | None = None
+        self._answered = 0                   # pauses the page has answered
+        self._cancelled = threading.Event()
 
     # called from the run's thread
     def on_event(self, event: Event) -> None:
         self._inbox.put(event)
+        if self._cancelled.is_set() and event.kind in ("call", "step_start", "wait"):
+            raise RunCancelled
 
     def on_pause(self, report: Report) -> Option | tuple[Option, int | None]:
-        answer = self._answers.get()
-        if answer is None:                       # cancelled
+        try:
+            answer = None if self._cancelled.is_set() else self._answers.get(timeout=PAUSE_TIMEOUT)
+        except queue.Empty:
+            answer = None
+        if answer is None:                       # cancelled, or nobody answered
             return next(o for o in report.options if o.kind == "stop")
         return answer
 
@@ -53,12 +67,41 @@ class RunHandle:
             except queue.Empty:
                 return new
 
+    @property
+    def awaiting_answer(self) -> bool:
+        """True while a pause the page has received is still unanswered."""
+        return not self.done.is_set() and \
+            sum(e.kind == "pause" for e in self.events) > self._answered
+
+    def view(self) -> View:
+        """What to show now. An answered pause is hidden at once, before the
+        run's thread has confirmed it, so the page never offers it twice."""
+        view = build_view(self.events)
+        if view.pause is not None and not self.awaiting_answer:
+            view.pause = None
+        return view
+
     def answer(self, option: Option, new_budget: int | None = None) -> None:
-        self._answers.put((option, new_budget))
+        """Answer the pause on screen. A second click is ignored: it must never
+        answer a later pause the user has not seen."""
+        if self.awaiting_answer:
+            self._answered += 1
+            self._answers.put((option, new_budget))
 
     def cancel(self) -> None:
-        """Stop at the next pause (a running step finishes first)."""
+        """End the run: at once during a pause or a rate-limit wait, otherwise
+        after the call in progress (which is still counted)."""
+        self._cancelled.set()
         self._answers.put(None)
+
+    @property
+    def cancelling(self) -> bool:
+        return self._cancelled.is_set() and not self.done.is_set()
+
+    def wait(self, seconds: float) -> None:
+        """Sleep that ends early when the run is cancelled."""
+        if self._cancelled.wait(seconds):
+            raise RunCancelled
 
     @property
     def running(self) -> bool:
@@ -71,6 +114,8 @@ def start(work: Callable[[RunHandle], RunResult]) -> RunHandle:
     def target() -> None:
         try:
             h.result = work(h)
+        except RunCancelled:
+            h.on_event(Event("cancelled", {}))
         except Exception as e:   # shown on the page; the run is over
             h.on_event(Event("error", {"message": explain(e)}))
         finally:
@@ -133,7 +178,7 @@ def live_work(db_path: Path, task: str, task_type: str, budget: int, limiter, s_
         def sleep(seconds: float) -> None:       # pacing waits are shown, not silent
             if seconds >= 2:
                 h.on_event(Event("wait", {"seconds": round(seconds)}))
-            time.sleep(seconds)
+            h.wait(seconds)
 
         if limiter is not None:
             limiter.sleep = sleep
