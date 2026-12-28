@@ -253,10 +253,12 @@ class InputCounter:
 
 
 # ---- provider calls -----------------------------------------------------------
-def groq_kwargs(max_tokens: int) -> dict[str, Any]:
+def groq_kwargs(max_tokens: int, api_key: str | None = None) -> dict[str, Any]:
     # max_retries=0: hidden retries would spend tokens the firewall never sees.
+    # Without `api_key`, the client reads GROQ_API_KEY from the environment.
     return dict(model=MODEL, temperature=0, max_retries=0,
-                reasoning_effort=REASONING_EFFORT, max_tokens=max_tokens)
+                reasoning_effort=REASONING_EFFORT, max_tokens=max_tokens,
+                **({"api_key": api_key} if api_key else {}))
 
 
 def groq_llm(max_tokens: int) -> BaseChatModel:
@@ -272,6 +274,15 @@ class RateLimitExhausted(RuntimeError):
     """No more requests possible for now (429s kept coming, a long
     retry-after, or a local daily limit). Nothing was spent, so it is never
     charged; the caller should stop and resume later."""
+
+
+class ProviderAccessError(RuntimeError):
+    """The provider refused the key, the account or the model (401, 403, 404).
+    Nothing was generated, so nothing is charged, and every later call would
+    fail the same way: the run ends here with the reason."""
+
+
+ACCESS_STATUS = (401, 403, 404)
 
 
 def _retry_after(e: Exception) -> float | None:
@@ -290,6 +301,8 @@ def with_rate_limit_retry(fn: Callable[[], Any], sleep: Callable[[float], None] 
         except RateLimitExhausted:
             raise
         except Exception as e:
+            if getattr(e, "status_code", None) in ACCESS_STATUS:
+                raise ProviderAccessError(str(e)[:300]) from e
             if not _is_rate_limit(e):
                 raise
             after = _retry_after(e)
@@ -326,7 +339,7 @@ def measure_system_tokens(invoke_probe: Callable[[list[BaseMessage]], AIMessage]
     key = hashlib.sha256("\x00".join([MODEL, system_prompt, *key_parts]).encode()).hexdigest()[:16]
     cache: dict[str, int] = {}
     if cache_path and Path(cache_path).exists():
-        cache = json.loads(Path(cache_path).read_text())
+        cache = json.loads(Path(cache_path).read_text(encoding="utf-8"))
     if key in cache:
         return cache[key]
     msg = with_rate_limit_retry(
@@ -334,7 +347,7 @@ def measure_system_tokens(invoke_probe: Callable[[list[BaseMessage]], AIMessage]
     s = _usage(msg)[0] - count_text(probe_text)
     if cache_path:
         cache[key] = s
-        Path(cache_path).write_text(json.dumps(cache, indent=1))
+        Path(cache_path).write_text(json.dumps(cache, indent=1), encoding="utf-8")
     return s
 
 
@@ -360,7 +373,7 @@ def measure_overheads(llm_factory: Callable[[int], BaseChatModel], cache_path: s
     key = f"overhead|{MODEL}|v1"
     cache: dict[str, Any] = {}
     if cache_path and Path(cache_path).exists():
-        cache = json.loads(Path(cache_path).read_text())
+        cache = json.loads(Path(cache_path).read_text(encoding="utf-8"))
     if key in cache:
         return cache[key]
     call = lambda model, msgs: with_rate_limit_retry(lambda: model.invoke(msgs), sleep)
@@ -395,9 +408,9 @@ def measure_overheads(llm_factory: Callable[[int], BaseChatModel], cache_path: s
               "call": max(0, max(samples)) + CALL_OVERHEAD_SAFETY,
               "samples": samples}
     if cache_path:
-        cache = json.loads(Path(cache_path).read_text()) if Path(cache_path).exists() else {}
+        cache = json.loads(Path(cache_path).read_text(encoding="utf-8")) if Path(cache_path).exists() else {}
         cache[key] = result
-        Path(cache_path).write_text(json.dumps(cache, indent=1))
+        Path(cache_path).write_text(json.dumps(cache, indent=1), encoding="utf-8")
     return result
 
 
@@ -667,7 +680,7 @@ class _Run:
         self.last_error = None
         try:
             result = with_rate_limit_retry(invoke, self.a.sleep)
-        except (HardCapReached, RateLimitExhausted):
+        except (HardCapReached, RateLimitExhausted, ProviderAccessError):
             raise
         except Exception as e:
             # The provider may have generated tokens without reporting usage:
@@ -930,7 +943,8 @@ class _Run:
         outcome = final.get("outcome", "stopped")
         if self.first_report is not None:      # on_plan ran, so the run is logged
             self.fw.finish(outcome)
-        self._emit("finish", outcome=outcome, answer=self.answer)
+        self._emit("finish", outcome=outcome, answer=self.answer,
+                   error=self.last_error if outcome == "planning_failed" else None)
         return RunResult(outcome, self.answer, self.fw.spent, self.fw.budget, self.plan,
                          self.first_report, self.calls, self.reports, self.fw, self.plan_repairs,
                          self.tool_repairs, self.repeat_reads)

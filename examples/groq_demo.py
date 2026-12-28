@@ -11,10 +11,10 @@ import logging
 import sys
 from pathlib import Path
 
-from dotenv import load_dotenv
 
 from atf import Caps, Registry
 from atf.demo_tools import demo_tools
+from atf.groq_setup import load_key, seed_cache
 from atf.langgraph_adapter import FirewalledAgent
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -34,11 +34,11 @@ def continue_on_pause(report):
 
 
 def main(db: str = "atf_demo.db", only: str = "") -> None:
-    load_dotenv(ROOT / ".env")
+    load_key(ROOT / ".env")
     logging.basicConfig(level=logging.WARNING, format="  %(levelname)s %(message)s")
     reg = Registry(ROOT / db)
     agent = FirewalledAgent(reg, demo_tools(), Caps(), on_pause=continue_on_pause,
-                            s_cache_path=ROOT / "atf_s_cache.json")
+                            s_cache_path=seed_cache(ROOT / "atf_s_cache.json"))
     print(f"S_exec={agent.S_exec}  S_plan={agent.S_plan}  overhead={agent.overhead}")
     for i, (task, budget) in enumerate(TASKS):
         if only and str(i) not in only.split(","):

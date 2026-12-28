@@ -43,7 +43,7 @@ def _is_protected(path: Path) -> bool:
 
 
 def connect_ro(path: str | Path) -> sqlite3.Connection:
-    return sqlite3.connect(f"file:{Path(path).resolve()}?mode=ro", uri=True, timeout=5)
+    return sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
 
 
 def snapshot(source: str | Path, dest_dir: str | Path | None = None) -> Path:
@@ -142,7 +142,10 @@ def run_history(path: str | Path, limit: int = 200) -> list[dict]:
     out = []
     for r in rows:
         d = dict(zip(cols, r))
-        d["data"] = f"synthetic ({origin[d['run_id']]})" if d["run_id"] in origin else "real"
+        # A simulated run is recorded in the side table only when it ends; until then its
+        # task type says what it is.
+        made_by = origin.get(d["run_id"]) or ("scenario" if d["task_type"].startswith("sim:") else None)
+        d["data"] = f"synthetic ({made_by})" if made_by else "real"
         out.append(d)
     return out
 

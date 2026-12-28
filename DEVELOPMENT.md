@@ -111,8 +111,8 @@ returns a short note instead of a second copy, and the registry still gets the r
 ## Commands
 
 ```bash
-.venv/bin/pip install -e ".[dev,langgraph]"
-.venv/bin/pytest -q                       # 1183 tests, must stay green
+.venv/bin/pip install -c constraints.txt -e ".[dev,langgraph,dashboard]"
+.venv/bin/pytest -q                       # 1216 tests, must stay green
 .venv/bin/python examples/offline_demo.py
 .venv/bin/python scripts/evaluate.py      # Phase 5 report -> docs/evaluation.md (read-only)
 .venv/bin/python scripts/runaway_runs.py  # live runaway runs (--plan: list only); ~150 requests,
@@ -121,7 +121,8 @@ returns a short note instead of a second copy, and the registry still gets the r
 
 ## Phase 3 data collection
 
-- Pacing: rolling 24 h, 90% of 200,000 tokens/day and 900 requests; a run starts only if
+- Pacing: rolling 24 h, 90% of 200,000 tokens/day and 90 requests (Groq cut its free
+  plan in December 2026 from 30 requests/min and 1,000/day to 10 and 100); a run starts only if
   its whole budget fits. web_calc's budget is 30,000 (suite.json), others 20,000.
 - Calibration was reset on 2026-10-19 (`scripts/migrate_2026_10_19.py`, applied; ratios in
   `calibration_archive`). Any future change to Expected needs the same kind of reset.
@@ -155,12 +156,37 @@ reasoning-token bias remains); file_qa's Expected is ~15% high (a re-read is pri
 full copy, though it now costs a short note); rejected calls are charged at worst case but logged in
 `rejected_calls`, never sampled; `atf_demo.db` is committed for the demo.
 
+## Live setup (2026-12-28)
+
+- `atf/groq_setup.py` is the only place that finds the key (`.env` first, then the environment;
+  blank = missing) and turns failures into plain words. `python -m atf.groq_setup` checks a computer.
+- 401/403/404 raise `ProviderAccessError` and end the run uncharged (nothing was generated); every
+  other rejection is still charged at worst case.
+- `seeds/s_cache.json` ships the measured S and overheads, so a first live run needs no probe
+  requests. Refresh it from `atf_s_cache.json` whenever they are re-measured.
+- A key typed into the dashboard stays in session memory: never write it to disk, logs or
+  `os.environ` (a hosted page serves several people from one process).
+- Open text files with `encoding="utf-8"` (Windows defaults to cp1252). CI tests all three systems.
+
+## Releases
+
+- Exact versions live in `constraints.txt` (dev, CI, hosted demo); `pyproject.toml` has ranges, so
+  the package installs next to other libraries. Test both ends with `uv pip install --resolution`.
+- Tool descriptions go through `inspect.cleandoc`: Python 3.13 strips docstring indentation and
+  older versions don't, which changed S and the prompt between versions.
+- To publish: bump `version`, then create a GitHub release. `.github/workflows/publish.yml` uploads
+  it to PyPI by trusted publishing (no token stored).
+
 ## Dashboard rules
 
 - Never open `atf.db` or `atf_demo.db` for writing: use `atf.dashboard.data.snapshot` and
   `open_session_registry` (which refuses the originals).
 - Offline mode is always labelled "Simulated scenario"; rows it adds are recorded in the
   session copy's `dashboard_synthetic` table and shown as synthetic.
+- Read a run through `RunHandle.view()` / `awaiting_answer`, not `build_view(h.events)`: an answered
+  pause must disappear at once, and a second click must never answer the next pause.
+- `RunHandle.cancel()` ends a live run through `RunCancelled` (a BaseException, so the adapter does
+  not treat it as a rejected call). Show model text with `plain()` (Streamlit reads `$` as maths).
 - Streamlit reloads only `app.py` on save; restart the server after editing `atf/`.
 - Theme in `.streamlit/config.toml`; page CSS, the budget meter and figures in
   `atf/dashboard/ui.py` (same colours). Plain names on screen: Expected = "Typical cost",

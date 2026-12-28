@@ -1,4 +1,7 @@
 # Dashboard theme (Phase 4 redesign, 2026-12-02). Colours match atf/dashboard/ui.py.
+[client]
+toolbarMode = "minimal"      # no Deploy button for visitors
+
 [theme]
 font = "Schibsted Grotesk:https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&display=swap"
 baseRadius = "small"

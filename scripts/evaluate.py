@@ -30,7 +30,7 @@ def main() -> int:
     runaways = load_runaways(Path(args.runaway_ledger))
     text = render(runs, steps, since, f"{datetime.now():%Y-%m-%d %H:%M}", runaways,
                   previous_resets(Path(args.db), since))
-    Path(args.out).write_text(text)
+    Path(args.out).write_text(text, encoding="utf-8")
     print(text)
     print(f"\nwritten to {args.out}")
     return 0

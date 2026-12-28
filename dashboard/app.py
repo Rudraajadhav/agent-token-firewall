@@ -10,31 +10,42 @@ copy of atf.db. Results reads the evaluation from runs/*.jsonl and atf.db
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 from html import escape
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
-from dotenv import load_dotenv
 
 from atf.dashboard import data, ui
 from atf.dashboard.charts import has_clipped, spend_chart
 from atf.dashboard.runner import PREPARE_RUNS, live_work, offline_work, prepare_demo_data, start
 from atf.dashboard.scenarios import BY_KEY, SCENARIOS, TASK_TYPE
-from atf.dashboard.state import OUTCOME_TEXT, View, build_view, headline, option_label
-from atf.ratelimit import RateLimiter
+from atf.dashboard.state import OUTCOME_TEXT, View, headline, option_label
+from atf.groq_setup import KEYS_URL, check_online, find_key, key_problem, seed_cache
+from atf.ratelimit import DEFAULT_DAILY_REQUESTS, RateLimiter
 
 ROOT = data.ROOT
 LIVE_TASK_TYPES = ["file_qa", "web_fact", "web_calc", "direct"]
-LIVE_DAILY_REQUESTS = 150          # the dashboard's own share of Groq's 1,000/day
 LIVE_QUOTA_STATE = ROOT / "runs" / "dashboard_quota.json"
 TYPE_NAMES = {"file_qa": "Questions about a file", "web_fact": "Look up a fact on the web",
               "web_calc": "Look up numbers, then calculate", "direct": "Answer without tools"}
+OUTCOMES = {"completed": "Finished", "stopped": "Stopped", "stopped_hard_cap": "Stopped by the hard cap",
+            "planning_failed": "Planning failed"}
+METRICS = {"llm_output_tokens": "Reply size (tokens)", "tool_output_tokens": "Tool output size (tokens)",
+           "calls_per_step": "Model calls per step", "tool_calls_per_step": "Tool calls per step"}
+NUMBER = st.column_config.NumberColumn(format="localized", width=95)
 STATUS = {"pending": "waiting", "running": "running…", "done": "done"}
 
-st.set_page_config(page_title="Token Firewall", page_icon=":material/shield:", layout="wide")
 ss = st.session_state
+
+
+def on_phone() -> bool:
+    return "Mobi" in (st.context.headers.get("User-Agent") or "")
+
+
+st.set_page_config(page_title="Token Firewall", page_icon=":material/shield:", layout="wide")
 
 
 # ---- session -------------------------------------------------------------------
@@ -68,6 +79,24 @@ def fmt(n: float | None) -> str:
     return f"{int(n):,}"
 
 
+def plain(s: str) -> str:
+    """Model text for st.markdown: `$` stays a dollar sign (Streamlit would read
+    "$5 and $10" as maths) and images are not fetched. Code is left alone."""
+    parts = re.split(r"(```.*?```|`[^`\n]*`)", s, flags=re.S)
+    return "".join(p if i % 2 else p.replace("$", "\\$").replace("![", "[")
+                   for i, p in enumerate(parts))
+
+
+def kind_name(task_type: str) -> str:
+    base = task_type.removeprefix("warmup:")
+    name = TYPE_NAMES.get(base, base)
+    return f"{name} (warm-up)" if base != task_type else name
+
+
+def show_run() -> None:
+    ss.section = "Run"
+
+
 html(ui.style(theme()))
 
 # ---- sidebar ---------------------------------------------------------------------
@@ -92,36 +121,68 @@ with st.sidebar:
         task, task_type = sc.task, TASK_TYPE
         can_run = True
     else:
-        st.warning("Live runs call Groq and share its free quota (1,000 requests a day) with the "
-                   "daily batch. A run uses about 3–10 requests.")
+        saved = find_key(ROOT / ".env")
+        saved = None if key_problem(saved) else saved
+        typed = st.text_input("Your Groq key", type="password", disabled=running,
+                              placeholder="Using the key in .env" if saved else "gsk_…",
+                              help="Kept in memory for this browser session only: never saved, "
+                                   "logged or shown.").strip()
+        api_key = typed or saved
+        problem = key_problem(api_key)
+        if problem and typed:
+            st.error(problem)
+        elif problem:
+            st.info(f"Live runs need a free Groq key. [Create one]({KEYS_URL}) and paste it above.")
+        elif st.button("Test the key", disabled=running, width="stretch",
+                       help="Asks Groq for its model list. Spends no tokens."):
+            failure = check_online(api_key)
+            (st.error if failure else st.success)(failure or "The key works.")
+        st.caption("Groq's free plan allows about 100 requests a day and 10 a minute. A run uses "
+                   "about 3–10 and may pause for up to a minute to stay inside that.")
         task_type = st.selectbox("Kind of task", LIVE_TASK_TYPES, format_func=TYPE_NAMES.get,
                                  disabled=running,
                                  help="Picks which history the firewall predicts from.")
-        suite = json.loads((ROOT / "tasks" / "suite.json").read_text())
+        suite = json.loads((ROOT / "tasks" / "suite.json").read_text(encoding="utf-8"))
         examples = [v["task"] for v in suite["types"][task_type]["variants"][:20]]
         task = st.text_area("Task", value=examples[0], height=90, disabled=running)
-        budget = st.number_input("Budget (tokens)", min_value=1_000, step=1_000, value=20_000,
+        budget = st.number_input("Budget (tokens)", min_value=1_000, step=1_000,
+                                 value=suite["types"][task_type]["budget"],
                                  disabled=running)
-        limiter = RateLimiter(daily_requests=LIVE_DAILY_REQUESTS, state_path=LIVE_QUOTA_STATE)
+        limiter = RateLimiter(daily_requests=DEFAULT_DAILY_REQUESTS,
+                              # A typed key has its own quota, so its count is kept apart.
+                              state_path=session_dir() / f"quota-{hash(typed)}.json" if typed
+                              else LIVE_QUOTA_STATE)
         st.caption(f"Used by the dashboard in the last 24 hours: {limiter.requests_today()} of "
-                   f"{LIVE_DAILY_REQUESTS} requests, {limiter.tokens_last_24h():,} tokens.")
-        can_run = st.checkbox("I understand this uses the shared Groq quota", disabled=running)
+                   f"{DEFAULT_DAILY_REQUESTS} requests, {limiter.tokens_last_24h():,} tokens.")
+        can_run = not problem and bool(task.strip())
+        if not task.strip():
+            st.caption("Write a task to run.")
 
     if st.button("Run", type="primary", disabled=running or not can_run, width="stretch",
-                 icon=":material/play_arrow:"):
+                 icon=":material/play_arrow:", on_click=show_run):
         if mode == "sim":
             work = offline_work(db, sc, session_dir() / "s_cache_sim.json", budget=int(budget))
         else:
-            load_dotenv(ROOT / ".env")
-            work = live_work(db, task, task_type, int(budget), limiter, ROOT / "atf_s_cache.json")
+            work = live_work(db, task, task_type, int(budget), limiter,
+                             seed_cache(ROOT / "atf_s_cache.json"), api_key=api_key)
         ss.handle, ss.run_mode, ss.run_task, ss.run_type = start(work), mode, task, task_type
         st.rerun()
+    if on_phone() and ss.get("handle"):      # there the sidebar covers the page
+        st.info("Your run is on the page behind this menu. Tap **«** above to see it.")
+    if running and ss.run_mode == "live":
+        if st.button("Stopping…" if ss.handle.cancelling else "Stop this run", width="stretch",
+                     disabled=ss.handle.cancelling, icon=":material/stop:",
+                     help="Ends the run. A call already sent to Groq still counts."):
+            ss.handle.cancel()
+            st.rerun()
 
     if mode == "sim":
         cal = data.calibration_count(db, TASK_TYPE)
         st.divider()
-        st.caption(f"History for the simulated tasks: {cal.used} runs ({cal.synthetic} made up "
-                   "for the demo). The 9-in-10 figure needs 9.")
+        st.caption(f"History for the simulated tasks: {cal.used} runs"
+                   + (f" ({cal.synthetic} made up for the demo)" if cal.synthetic else "")
+                   + ". The 9-in-10 figure needs 9"
+                   + (", so for now most runs will pause." if cal.used < 9 else "."))
         if st.button(f"Add {PREPARE_RUNS} practice runs", disabled=running, width="stretch",
                      help="Runs the Normal scenario offline so the firewall has history to "
                           "predict from. Only this session's copy changes."):
@@ -183,7 +244,7 @@ def confidence_note(view: View, run_db: Path, task_type: str) -> str:
 def render_top(view: View) -> None:
     final = view.final_numbers()
     n = final or view.numbers
-    stop = view.outcome in ("stopped", "stopped_hard_cap") or view.error
+    stop = view.outcome == "stopped_hard_cap" or view.error
     html(f'<div class="atf-headline{" stop" if stop else ""}">{headline(view)}</div>')
     html(ui.meter(n))
     html(ui.figures(n, "Actual" if final else "Spent"))
@@ -196,13 +257,16 @@ def render_pause(view: View, run_db: Path, task_type: str) -> None:
         why = r.reason.strip() or ("The prediction made before the run is above the budget."
                                    if len(view.checkpoints) <= 1
                                    else "The projected total is now above the budget.")
-        st.markdown(f"**Why:** {why}")
+        st.markdown(f"**Why:** {plain(why)}")
         st.caption(confidence_note(view, run_db, task_type))
         st.markdown("**What next?** Cheaper tiers drop optional steps or shorten replies, so the "
                     "answer may be less complete.")
         for i, opt in enumerate(o for o in r.options if o.kind != "raise_budget"):
             cost = f" — worst case {opt.worst_case_total:,} tokens" if opt.worst_case_total else ""
-            if st.button(f"{option_label(opt)}{cost}", key=f"opt-{len(view.choices)}-{i}",
+            label = f"{option_label(opt)}{cost}"
+            if opt.kind == "continue":     # the plan's worst case can't happen under this budget
+                label = f"Continue as planned — still never more than {r.budget:,} tokens"
+            if st.button(label, key=f"opt-{len(view.choices)}-{i}",
                          width="stretch", type="primary" if opt.kind == "continue" else "secondary"):
                 ss.handle.answer(opt)
                 st.rerun()
@@ -237,18 +301,43 @@ def render_plan(view: View) -> None:
 def render_result(view: View) -> None:
     if view.answer:
         st.markdown("#### Answer")
-        st.markdown(view.answer)
+        st.markdown(plain(view.answer))
     elif view.outcome and view.outcome != "completed":
         st.caption(OUTCOME_TEXT.get(view.outcome, view.outcome) + ". No answer was written.")
 
 
+@st.fragment(run_every=1.0)
+def watch_run():
+    """On the other pages: say a run is going, and refresh when it needs the user."""
+    h = ss.handle
+    h.poll()
+    if h.done.is_set() or h.awaiting_answer:
+        st.rerun()
+    st.caption(":material/hourglass_top: A run is in progress. See **Run**.")
+
+
+if section != "Run" and ss.get("handle") and ss.handle.running:
+    ss.handle.poll()
+    if ss.handle.awaiting_answer:
+        st.warning("The run is paused and waiting for your choice. Open **Run** to answer.")
+    else:
+        watch_run()
+
 if section == "Run":
     handle = ss.get("handle")
-    if handle is None:
-        html('<div class="atf-big">Pick a scenario in the sidebar and press Run.</div>')
-        st.markdown("Start with **Normal run**, then try **Fan-out** or **Hard cap** to see the "
-                    "firewall step in, or **Model glitches** for two habits of the real model. "
-                    "For predictions from real history, press **Add practice runs** first.")
+    where = "the sidebar (**»**, top left)" if on_phone() else "the sidebar"
+    if handle is None and mode == "live":
+        html('<div class="atf-big">Pick a kind of task and press Run.</div>')
+        st.markdown(f"The controls are in {where}. The real model plans the task, and the firewall predicts its cost from real "
+                    "earlier runs. No key? **Simulated** mode shows everything without one.")
+    elif handle is None:
+        html('<div class="atf-big">Pick a scenario and press Run.</div>')
+        first = ("" if data.calibration_count(db, TASK_TYPE).used >= 9 else
+                 f"First press **Add {PREPARE_RUNS} practice runs**: with no history the firewall "
+                 "plays safe and pauses almost every run. ")
+        st.markdown(f"The controls are in {where}. {first}Start with **Normal run**, then try "
+                    "**Fan-out** or **Hard cap** to see the firewall step in, or **Model glitches** "
+                    "for two habits of the real model.")
     else:
         run_db, run_type = session_db(ss.run_mode), ss.run_type
         if ss.run_mode != mode:
@@ -258,17 +347,22 @@ if section == "Run":
         handle.poll()
         # Poll only while the run is moving: during a pause nothing changes until
         # the user answers (and polling would reset the inputs being edited).
-        polling = handle.running and build_view(handle.events).pause is None
+        polling = handle.running and not handle.awaiting_answer
 
         @st.fragment(run_every=0.5 if polling else None)
         def live_panel():
             h = ss.handle
             h.poll()
-            view = build_view(h.events)
-            if polling and view.pause is not None:
+            view = h.view()
+            if polling and h.awaiting_answer:
                 st.rerun()   # paused: re-render once without polling
             if view.error:
                 st.error(f"The run failed: {view.error}")
+            if view.problem:
+                st.error(view.problem)
+            if view.waiting and not h.done.is_set():
+                st.info(f"Waiting about {view.waiting} seconds for Groq's per-minute limit. "
+                        "The run continues by itself.", icon=":material/hourglass_top:")
             if view.numbers is None:
                 if not view.error:
                     html(f'<div class="atf-headline">{headline(view)}</div>')
@@ -307,7 +401,8 @@ elif section == "Results":
         st.caption("No evaluation data: `atf.db` or `runs/ledger.jsonl` is missing.")
     else:
         g = res.guarantees
-        html(f'<div class="atf-big">In {g.runs} real runs, no run crossed its budget.</div>')
+        crossed = f"{len(g.over_budget)} crossed their budget" if g.over_budget else "no run crossed its budget"
+        html(f'<div class="atf-big">In {g.runs} real runs, {crossed}.</div>')
         html(f'<div class="atf-sub">Measured on the real model (openai/gpt-oss-20b on Groq) between '
              f'October and December 2026. The hard cap stepped in {len(g.hard_cap_stops)} times, '
              f'stopping each run before its next call could cross the budget.</div>')
@@ -382,22 +477,39 @@ elif section == "History":
     if not runs:
         st.caption("No runs in this session yet. Press Run in the sidebar.")
     else:
-        df = pd.DataFrame(runs)
-        df["started_at"] = pd.to_datetime(df["started_at"], unit="s").dt.strftime("%Y-%m-%d %H:%M")
-        st.dataframe(df[["started_at", "task_type", "data", "outcome", "budget", "expected", "high",
-                         "ceiling", "actual", "run_id"]], hide_index=True, width="stretch")
-        st.caption("`data` marks runs made up by this dashboard: *prepared* (practice runs) or "
+        tz = st.context.timezone or "UTC"        # the visitor's clock, not the server's
+        when = pd.to_datetime([r["started_at"] for r in runs], unit="s", utc=True).tz_convert(tz)
+        started = [t.strftime("%Y-%m-%d %H:%M") for t in when]
+        st.dataframe(pd.DataFrame([{
+            "Started": t, "Kind of task": kind_name(r["task_type"]),
+            "Data": r["data"], "Outcome": OUTCOMES.get(r["outcome"], r["outcome"] or "Not finished"),
+            "Budget": r["budget"], "Typical": r["expected"], "9 in 10": r["high"],
+            "Worst case": r["ceiling"], "Actual": fmt(r["actual"]), "Run": r["run_id"]}
+            for t, r in zip(started, runs)]), hide_index=True, width="stretch",
+            column_config={"Started": st.column_config.TextColumn(width=140),
+                           **{c: NUMBER for c in ("Budget", "Typical", "9 in 10", "Worst case")}})
+        st.caption("*Data* marks runs made up by this dashboard: *prepared* (practice runs) or "
                    "*scenario* (simulated runs). Everything else is a real run.")
-        pick = st.selectbox("Steps of run", [r["run_id"] for r in runs])
+        names = {r["run_id"]: f"{t} · {kind_name(r['task_type'])} · {r['run_id']}"
+                 for t, r in zip(started, runs)}
+        pick = st.selectbox("Steps of run", list(names), format_func=names.get)
         steps = data.step_history(db, pick)
         if steps:
-            st.dataframe(pd.DataFrame(steps), hide_index=True, width="stretch")
+            st.dataframe(pd.DataFrame([{
+                "Step": s["step_id"], "Tool": s["tool"], "Tier": s["tier"],
+                "Predicted": s["predicted_tokens"], "Actual": s["actual_tokens"],
+                "Spent so far": s["spent_after"], "Projected total": s["projected_total"],
+                "Decision": s["decision"]} for s in steps]), hide_index=True, width="stretch",
+                column_config={c: NUMBER for c in ("Predicted", "Actual", "Spent so far", "Projected total")})
         else:
             st.caption("No steps logged for this run.")
 
 else:
-    counts = data.sample_counts(db)
-    st.dataframe(pd.DataFrame(counts), hide_index=True, width="stretch")
-    st.caption("What the firewall has measured, per tool: how many samples of each quantity it "
-               "keeps. `synthetic` counts samples from simulated and practice runs. Predictions "
-               "use the 50 most recent of each.")
+    st.dataframe(pd.DataFrame([{
+        "Tool": "final answer" if c["tool"] == "__final__" else c["tool"],
+        "What was measured": METRICS.get(c["metric"], c["metric"]),
+        "Samples": c["samples"], "Made up": c["synthetic"]}
+        for c in data.sample_counts(db)]), hide_index=True, width="stretch")
+    st.caption("What the firewall has measured, per tool, and how many samples it keeps. *Made up* "
+               "counts samples from simulated and practice runs. Predictions use the 50 most recent "
+               "of each.")

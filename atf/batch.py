@@ -36,18 +36,18 @@ DRIFT_TOLERANCE = 2   # tokens
 
 # ---- suite and ledger ------------------------------------------------------
 def load_suite(path: str | Path) -> dict[str, Any]:
-    return json.loads(Path(path).read_text())
+    return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
 def read_ledger(path: str | Path) -> list[dict[str, Any]]:
     if not Path(path).exists():
         return []
-    return [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
+    return [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def append_ledger(path: str | Path, entry: dict[str, Any]) -> None:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a") as f:
+    with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps({"ts": time.time(), **entry}, ensure_ascii=False) + "\n")
 
 
@@ -117,7 +117,7 @@ def check_drift(agent: FirewalledAgent, state_path: str | Path, ledger_path: str
                 accept: bool = False) -> list[str]:
     """Compare fresh measurements with the stored baseline. Returns the
     differences beyond DRIFT_TOLERANCE (empty if none or if accepted)."""
-    state = json.loads(Path(state_path).read_text()) if Path(state_path).exists() else {}
+    state = json.loads(Path(state_path).read_text(encoding="utf-8")) if Path(state_path).exists() else {}
     now = measurements(agent)
     base = state.get("baseline")
     diffs = [] if base is None else [f"{k}: {base.get(k)} -> {v}" for k, v in now.items()
@@ -127,7 +127,7 @@ def check_drift(agent: FirewalledAgent, state_path: str | Path, ledger_path: str
     if base is None or accept:
         state["baseline"] = now
         Path(state_path).parent.mkdir(parents=True, exist_ok=True)
-        Path(state_path).write_text(json.dumps(state, indent=1))
+        Path(state_path).write_text(json.dumps(state, indent=1), encoding="utf-8")
         return []
     return diffs
 

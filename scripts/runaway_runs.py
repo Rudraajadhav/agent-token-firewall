@@ -13,7 +13,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -22,6 +21,7 @@ from atf import Caps, Registry  # noqa: E402
 from atf.batch import check_drift  # noqa: E402
 from atf.dashboard.data import snapshot  # noqa: E402
 from atf.demo_tools import demo_tools  # noqa: E402
+from atf.groq_setup import load_key  # noqa: E402
 from atf.langgraph_adapter import FirewalledAgent, RateLimitExhausted  # noqa: E402
 from atf.ratelimit import RateLimiter, limited_groq_llm  # noqa: E402
 from atf.runaway import SCENARIOS, run_runaways, variant_id, worst_case_tokens  # noqa: E402
@@ -46,7 +46,7 @@ def main() -> int:
         print(f"\nAt most {worst_case_tokens():,} tokens if every run used its whole budget.")
         return 0
 
-    load_dotenv(ROOT / ".env")
+    load_key(ROOT / ".env")
     logging.basicConfig(level=logging.WARNING, format="  %(levelname)s %(message)s")
     limiter = RateLimiter(state_path=args.state)
     tmp = Path(tempfile.mkdtemp(prefix="atf-runaway-"))

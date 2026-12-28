@@ -15,7 +15,7 @@ def load(db_path: Path, ledger_path: Path):
     """(runs, steps per run id, start of each type's current calibration window)."""
     ledger = read_ledger(ledger_path)
     runs = run_entries(ledger)
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)   # never writes
+    conn = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)   # never writes
     conn.row_factory = sqlite3.Row
     try:
         steps: dict[str, list[dict]] = {}
@@ -35,7 +35,7 @@ def load(db_path: Path, ledger_path: Path):
 def previous_resets(db_path: Path, since: dict[str, float]) -> dict[str, float]:
     """Per type, when the calibration window before the current one began:
     the reset before the latest one. Types reset only once are left out."""
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    conn = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)
     try:
         out = {}
         for t, start in since.items():

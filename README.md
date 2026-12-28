@@ -4,9 +4,61 @@ Python middleware that predicts the token cost of a LangGraph plan-and-execute
 agent before it runs, re-checks it after every step, and never lets a run
 cross its budget.
 
-## Status: complete (Phases 1–5 and the follow-up fixes done, 2026-12-03)
+- **Predicts** a run's cost from its plan, before anything is spent.
+- **Re-checks** after every step, and pauses with cheaper options if the run is heading over.
+- **Blocks** any model call that could push the run past its budget.
 
-Results: `docs/results.html` (summary page) and `docs/evaluation.md` (full tables).
+In 282 real runs, and 15 runs built to run away, none crossed its budget
+([results](docs/evaluation.md)). There is no AI inside the firewall: it is arithmetic
+on measured costs, counted in tokens.
+
+![A run paused before its first search: predicted up to 48,045 tokens against a budget of 5,500 (simulated scenario)](https://raw.githubusercontent.com/Rudraajadhav/agent-token-firewall/main/docs/demo.png)
+
+## Quick start
+
+```bash
+pip install "agent-token-firewall[langgraph] @ git+https://github.com/Rudraajadhav/agent-token-firewall"
+```
+
+Set `GROQ_API_KEY` to a free key from <https://console.groq.com/keys>, then:
+
+```python
+from langchain_core.tools import tool
+
+from atf import Registry
+from atf.langgraph_adapter import FirewalledAgent
+
+
+@tool
+def get_order(order_id: str) -> str:
+    """Look up an order by its number."""
+    return f"Order {order_id}: 3 lamps, shipped on Monday."
+
+
+def on_pause(report):
+    """Called when the run may go over budget. Here: continue, still capped."""
+    print(f"Could reach {report.high_total} of {report.budget} tokens")
+    return next(o for o in report.options if o.kind == "continue")
+
+
+agent = FirewalledAgent(Registry("atf.db"), [get_order], on_pause=on_pause)
+result = agent.run("Has order 1042 shipped?", budget=8_000, task_type="orders")
+print(result.outcome, result.spent, "of", result.budget)
+print(result.answer)
+```
+
+The first run measures your tools (about 10 small requests). Predictions start
+cautious and tighten as runs finish: after 9 of one `task_type`, the "9 in 10 runs
+stay under" figure is based on your own history.
+
+`FirewalledAgent` is a ready-made LangGraph plan-and-execute agent, tested with
+`openai/gpt-oss-20b` on Groq. For your own agent loop, call `TokenFirewall` directly:
+see [How the executor must use it](#how-the-executor-must-use-it).
+
+## Status
+
+Beta. All five planned phases are done; results are in `docs/results.html` (summary
+page) and `docs/evaluation.md` (full tables).
 
 | Module | Role (design doc component) |
 |---|---|
@@ -27,26 +79,51 @@ Results: `docs/results.html` (summary page) and `docs/evaluation.md` (full table
 | `atf/dashboard/` | Dashboard logic: session databases, scenarios, event reducer, runner, charts |
 | `dashboard/app.py` | Streamlit dashboard (Phase 4) |
 
-## Run it
+## Run the dashboard and tests
 
-Needs Python 3.10 or newer. Everything runs from the project folder in a
-local virtual environment, `.venv`:
+Needs Python 3.11 or newer. Everything runs from the project folder in a
+local virtual environment, `.venv`.
+
+**macOS and Linux**
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -e ".[dev,langgraph,dashboard]"
-.venv/bin/pytest -q                          # 1124 tests, offline, no API key needed
-.venv/bin/python examples/offline_demo.py    # calibrate, normal run, runaway run
-.venv/bin/streamlit run dashboard/app.py     # dashboard; simulated mode needs no key
+.venv/bin/python -m pip install -c constraints.txt -e ".[dev,langgraph,dashboard]"
+.venv/bin/python -m streamlit run dashboard/app.py
 ```
 
-Live runs (the Groq demo, the daily batch, the dashboard's live mode) need a
-Groq key in `.env`, which is git-ignored:
+**Windows (PowerShell)**
+
+```powershell
+py -m venv .venv
+.venv\Scripts\python -m pip install -c constraints.txt -e ".[dev,langgraph,dashboard]"
+.venv\Scripts\python -m streamlit run dashboard\app.py
+```
+
+Simulated mode needs no key. On Windows, use `.venv\Scripts\python` wherever
+this file says `.venv/bin/python`. Two more things to try offline:
 
 ```bash
-cp .env.example .env    # then put your key after GROQ_API_KEY=
-.venv/bin/python examples/groq_demo.py
+.venv/bin/python -m pytest -q
+.venv/bin/python examples/offline_demo.py
 ```
+
+### Live runs
+
+Live runs use the real model on **Groq** (not Grok, which is a different
+company). Create your own free key at <https://console.groq.com/keys>; keys start
+with `gsk_`. Then either paste it into the dashboard (Live mode; it stays in
+memory only), or copy `.env.example` to `.env` and put it after `GROQ_API_KEY=`.
+
+If a live run fails, this says what is wrong. It spends no tokens:
+
+```bash
+.venv/bin/python -m atf.groq_setup
+```
+
+Groq's free plan allows 10 requests a minute and 100 a day for this model
+(checked 2026-12-28). A run uses about 3–10, so expect roughly 10 to 30 runs a day
+and an occasional wait of up to a minute, which the dashboard shows.
 
 ## LangGraph adapter
 
@@ -215,8 +292,8 @@ stopped batch (for example a drift warning) commits nothing.
 It runs the task suite (`tasks/suite.json`: `file_qa`, `web_fact`,
 `web_calc`, `direct`, about 45 variants each; budget 20,000 tokens per run,
 30,000 for web_calc) round-robin until the suite is done or the daily quota
-is used. Pacing: 90% of Groq's limits (30 requests/min, 8,000 tokens/min,
-1,000 requests/day and 200,000 tokens/day) over a rolling 24 hours. Groq's
+is used. Pacing: 90% of Groq's limits (10 requests/min, 8,000 tokens/min,
+100 requests/day and 200,000 tokens/day; 30 and 1,000 requests until December 2026) over a rolling 24 hours. Groq's
 headers don't report the daily token limit; it stopped the 2026-10-17 batch.
 A run starts only if its whole budget fits in what is left, so the batch
 stops cleanly between runs. It is safe to stop and restart: finished
@@ -249,7 +326,7 @@ metric (or after 15 runs).
 ## Phase 4: dashboard
 
 ```bash
-.venv/bin/pip install -e ".[dev,langgraph,dashboard]"
+.venv/bin/pip install -c constraints.txt -e ".[dev,langgraph,dashboard]"
 .venv/bin/streamlit run dashboard/app.py
 ```
 
@@ -264,7 +341,8 @@ metric (or after 15 runs).
   and the calibration note.
 - **Live mode** (opt-in): one Groq run per click, predicted from a read-only
   snapshot of `atf.db` (Phase 3 calibration), paced by its own limiter
-  (150 requests/day, in `runs/dashboard_quota.json`). It shares Groq's daily
+  (90 requests/day, in `runs/dashboard_quota.json`; a key pasted into the page is
+  counted separately). It shares Groq's daily
   quota with the batch, and the page says so.
 - **Run view** (redesigned 2026-12-02): a one-sentence headline in plain
   words, a budget meter (spend against the budget, with Expected, High and
@@ -363,12 +441,7 @@ In the live check the model still read `sales_2025.csv` three times; the
 cost is now priced correctly anyway (decision 16), at 0.99 once file_qa has
 its own samples.
 
-**Fresh clones have no demo database.** `atf_demo.db` is git-ignored, so in
-a fresh clone the dashboard's simulated mode starts from an empty registry
-(the sidebar says so). Prepare demo data still calibrates it, with numbers
-within a few tokens of the ones in `docs/demo-script.md`.
-
-**Daily quota.** The batch counts only its own requests. Groq's 1,000/day
+**Daily quota.** The batch counts only its own requests. Groq's 100/day
 also includes anything else using the same key that day (the demo, manual
 tests). If Groq's quota runs out first, the batch gets a long `retry-after`,
 records the current run as aborted, stops, and retries it next time.
@@ -400,3 +473,7 @@ records the current run as aborted, stops, and retries it next time.
 - **Fixes (2026-12-02):** decisions 19 and 20; file_qa re-calibrated on 40 more tasks
   (file_qa-099..138): High ÷ Expected 2.14 → 1.25, false alarms at 1.5× 20/27 → 17/31,
   at 2× 17/27 → 12/31; Expected now 15% high (it still prices a re-read as a full copy).
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).

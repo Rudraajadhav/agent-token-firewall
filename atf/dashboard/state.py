@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ..firewall import Decision, Option, Report
+from ..groq_setup import explain
 from ..langgraph_adapter import Event
 
 
@@ -59,6 +60,8 @@ class View:
     tier: int = 0
     budget: int | None = None
     error: str | None = None
+    problem: str | None = None    # why planning failed, when the provider said
+    waiting: int | None = None    # seconds the run is waiting for the provider's rate limit
     story: list[str] = field(default_factory=list)   # what the firewall did, in plain words
     repairs: int = 0          # rejected model outputs repaired and used
     repeat_reads: int = 0     # repeated reads answered with a short note
@@ -119,6 +122,7 @@ def apply(view: View, event: Event) -> View:
     d = event.data
     view.tier, view.budget = d.get("tier", view.tier), d.get("budget", view.budget)
     kind = event.kind
+    view.waiting = d["seconds"] if kind == "wait" else None
     if kind in ("plan", "replan", "step", "choice", "pause"):
         view.numbers = Numbers.of(d["report"])
     if kind == "plan":
@@ -205,6 +209,7 @@ def apply(view: View, event: Event) -> View:
     elif kind == "finish":
         view.outcome, view.answer, view.run_id = d["outcome"], d["answer"], d["run_id"]
         view.pause = None
+        view.problem = explain(d["error"]) if d.get("error") else None
         view.story.append({"completed": "Wrote the final answer. Done.",
                            "stopped_hard_cap": "Blocked the next call: it could have crossed the "
                                                "budget. The run stopped inside the budget.",
@@ -217,6 +222,12 @@ def apply(view: View, event: Event) -> View:
                 row.status = cut
             elif row.status == "pending":
                 row.status = "not run"
+    elif kind == "cancelled":
+        view.outcome, view.pause = "stopped", None
+        view.story.append("You stopped the run.")
+        for row in view.steps:
+            if row.status in ("pending", "running"):
+                row.status = "stopped" if row.status == "running" else "not run"
     elif kind == "error":
         view.error = d["message"]
     return view
@@ -250,6 +261,8 @@ def headline(view: View) -> str:
     if view.outcome == "planning_failed":
         return "The agent could not make a plan, so nothing ran."
     n = view.numbers
+    if n is None and view.outcome == "stopped":
+        return "Stopped before the plan was ready."
     if n is None:
         return "The agent is planning…"
     budget = view.budget or n.budget
